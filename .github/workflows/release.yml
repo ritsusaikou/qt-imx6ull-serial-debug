@@ -1,0 +1,77 @@
+name: build-release
+
+# 打 tag（v1.0.0）时自动编译 Windows x64 并创建 Release；
+# 也可以手动触发，只产出构建产物，不发版。
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-x64:
+    name: Windows x64 (Qt 6 / MinGW)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Qt 6.8 + SerialPort 模块
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.1"
+          arch: win64_mingw
+          modules: "qtserialport"
+          cache: true
+
+      - name: 编译
+        shell: cmd
+        run: |
+          mkdir build
+          cd build
+          qmake ..\SerialNetTool.pro CONFIG+=release
+          mingw32-make -j%NUMBER_OF_PROCESSORS%
+
+      - name: 收集运行库
+        shell: cmd
+        run: |
+          if not exist dist\PC mkdir dist\PC
+          copy /Y build\release\SerialNetTool.exe dist\PC\
+          windeployqt --release --no-translations dist\PC\SerialNetTool.exe
+
+      - name: 打包
+        run: python tools/package_release.py --win
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: SerialNetTool-win-x64
+          path: |
+            release/*.zip
+            release/SHA256SUMS.txt
+
+      - name: 创建 GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release/*.zip
+            release/SHA256SUMS.txt
+          body: |
+            ## 下载
+
+            | 平台 | 文件 | 说明 |
+            | --- | --- | --- |
+            | Windows x64 | `SerialNetTool-*-win-x64.zip` | 解压后双击 `SerialNetTool.exe`，绿色免安装 |
+            | i.MX6ULL (Linux ARMv7) | `SerialNetTool-*-linux-armv7-imx6ull.tar.gz` | 解压到板子 `/root/SerialNetTool`，执行 `./run.sh` |
+
+            Windows 11 ARM64 可直接运行 x64 包（系统自带 x64 仿真）。
+
+            ## 校验
+
+            下载后可用 `SHA256SUMS.txt` 校验文件完整性：
+
+            ```bash
+            sha256sum -c SHA256SUMS.txt
+            ```

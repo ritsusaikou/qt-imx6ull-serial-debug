@@ -1,0 +1,27 @@
+# 构建产物
+build/
+build-*/
+dist/
+release/
+*.o
+*.obj
+moc_*.cpp
+qrc_*.cpp
+.ui/
+Makefile
+Makefile.*
+
+# Qt Creator
+*.user
+*.user.*
+*.autosave
+
+# 系统
+Thumbs.db
+.DS_Store
+
+# 助手工作目录
+.workbuddy/
+__pycache__/
+*.pyc
+.qmake.stash

@@ -1,0 +1,15 @@
+# 统一用 LF，避免 shell 脚本在 Linux/开发板上出现 ^M 无法执行
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.ico binary
+*.zip binary
+*.tar.gz binary
+*.exe binary
+*.sh text eol=lf
+*.py text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.cpp text eol=lf
+*.pro text eol=lf
+*.md text eol=lf
