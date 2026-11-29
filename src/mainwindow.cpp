@@ -28,6 +28,7 @@
 #include <QDateTime>
 #include <QStatusBar>
 #include <QScreen>
+#include <QGuiApplication>
 #include <QSerialPortInfo>
 #include <QTextStream>
 #include <QFile>
@@ -92,7 +93,10 @@ MainWindow::MainWindow(QWidget *parent)
         const QSize avail = screen->availableGeometry().size();
         resize(qMin(1340, avail.width() - 30), qMin(840, avail.height() - 50));
     }
-    if (screen && screen->availableGeometry().width() < 1180) {
+    const int physicalWidth = screen
+            ? qRound(screen->geometry().width() * screen->devicePixelRatio())
+            : width();
+    if (physicalWidth < 1200) {
         m_narrow = true;
         m_device->hide();
         m_rightVisible = false;
@@ -223,7 +227,11 @@ QWidget *MainWindow::buildHeader()
     m_panelToggleBtn->setCursor(Qt::PointingHandCursor);
     connect(m_panelToggleBtn, &QPushButton::toggled, this, [this](bool on) {
         m_rightVisible = on;
-        if (m_narrow && m_leftPanel)
+        /* 按物理像素判断窄屏：Qt 在 linuxfb 上可能给出非 1.0 的缩放因子 */
+        QScreen *scr = QGuiApplication::primaryScreen();
+        const int physW = scr ? qRound(scr->geometry().width() * scr->devicePixelRatio())
+                              : width();
+        if (physW < 1200 && m_leftPanel)
             m_leftPanel->setVisible(!on);
         if (m_device)
             m_device->setVisible(on);

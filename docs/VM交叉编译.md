@@ -75,6 +75,22 @@ python tools/package_release.py --arm
 两条路都产出 armv7 硬浮点二进制；板端编译的 `Tag_FP_arch` 是 `VFPv3-D16`，
 SDK 编译的是 `VFPv3`，Cortex-A7 两者都支持。
 
+## 实机验证（2026-11-30）
+
+VM 交叉编译的二进制已部署到开发板并验证：
+
+- `./run.sh --tcp 127.0.0.1:8888 --panel` 正常启动，中文、framebuffer、触摸事件上报都正常；
+- 自动 `STATUS` 同步后 LED 卡片显示“点亮”，与板端实际状态一致；
+- 截图见 `docs/screens/arm_board.png`。
+
+验证时发现并修复了一个布局问题：Qt linuxfb 报告 `dpr=1.00`、窗口 `994x580`，
+但按 `availableGeometry().width() < 1180` 判断窄屏在部分缩放下会失效，导致三栏被挤在 1024 宽度里。
+已改为按**物理像素**判断（`geometry().width() * devicePixelRatio()`），
+窄屏点开控制面板时用面板替换左栏。
+
+另外：板子上如果还跑着 `/opt/netguard/ng` 之类的全屏程序，它会直接写 `/dev/fb0`，
+截屏/演示前需要 `pkill -f /opt/netguard/ng`，否则界面会互相覆盖（没有窗口管理器）。
+
 ## 已知问题
 
 - `vmrun` 的 `CopyFileFromHostToGuest` / `directoryExistsInGuest` 在该客户机上报
