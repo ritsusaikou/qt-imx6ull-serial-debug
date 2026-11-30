@@ -112,6 +112,7 @@ private:
 
     LogView *m_log;
     QCheckBox *m_hexViewChk;
+    QCheckBox *m_ansiChk;
     QCheckBox *m_timeChk;
     QCheckBox *m_wrapChk;
     QCheckBox *m_autoScrollChk;

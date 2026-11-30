@@ -25,3 +25,6 @@ Thumbs.db
 __pycache__/
 *.pyc
 .qmake.stash
+
+# 课程报告（含姓名学号，不进公开仓库）
+docs/课程设计报告_*

@@ -449,6 +449,10 @@ QWidget *MainWindow::buildLogPanel()
     QHBoxLayout *row2 = new QHBoxLayout;
     row2->setSpacing(10);
     m_hexViewChk = new QCheckBox("HEX 显示");
+    m_ansiChk = new QCheckBox("ANSI 颜色");
+    m_ansiChk->setChecked(true);
+    m_ansiChk->setToolTip("解析终端颜色控制符；HEX 显示下不生效");
+    m_ansiChk->setCursor(Qt::PointingHandCursor);
     m_timeChk = new QCheckBox("时间戳");
     m_wrapChk = new QCheckBox("自动换行");
     m_autoScrollChk = new QCheckBox("自动滚动");
@@ -460,6 +464,7 @@ QWidget *MainWindow::buildLogPanel()
     m_wrapChk->setCursor(Qt::PointingHandCursor);
     m_autoScrollChk->setCursor(Qt::PointingHandCursor);
     row2->addWidget(m_hexViewChk);
+    row2->addWidget(m_ansiChk);
     row2->addWidget(m_timeChk);
     row2->addWidget(m_wrapChk);
     row2->addWidget(m_autoScrollChk);
@@ -476,6 +481,9 @@ QWidget *MainWindow::buildLogPanel()
     m_log->setMinimumHeight(120);
     v->addWidget(m_log, 1);
 
+    connect(m_ansiChk, &QCheckBox::toggled, this, [this](bool) {
+        if (m_log) m_log->resetAnsi();
+    });
     connect(m_autoScrollChk, &QCheckBox::toggled, this, [this](bool on) {
         if (m_log) m_log->setAutoScroll(on);
     });
@@ -819,10 +827,23 @@ void MainWindow::onData(const QByteArray &data)
     raw.replace('\r', '\n');
 
     QString body = raw;
+    if (body.endsWith("\n"))
+        body.chop(1);                     /* 结尾换行不参与缩进，避免多出空白行 */
     body.replace("\n", "\n         ");
 
+    if (body.isEmpty()) {
+        m_rxLineOpen = false;
+        return;
+    }
+
     /* 串口数据可能被拆成多个包，未收到换行时接着上一行显示 */
-    if (m_rxLineOpen) {
+    if (m_ansiChk->isChecked()) {
+        /* 终端模式：解析 ESC 序列，按 ANSI 配色渲染，光标移动等控制符丢弃 */
+        if (m_rxLineOpen)
+            m_log->appendAnsiInline(body, QColor("#dbe6f5"));
+        else
+            m_log->appendAnsiBlock(tagPrefix("RX"), QColor("#38bdf8"), " " + body, QColor("#dbe6f5"));
+    } else if (m_rxLineOpen) {
         m_log->appendInline(body, QColor("#dbe6f5"));
     } else {
         appendLog(tagPrefix("RX"), QColor("#38bdf8"), " " + body);
@@ -1043,6 +1064,8 @@ void MainWindow::clearLog()
         m_log->clear();
     m_protoBuf.clear();
     m_rxLineOpen = false;
+    if (m_log)
+        m_log->resetAnsi();
 }
 
 void MainWindow::saveLog()
