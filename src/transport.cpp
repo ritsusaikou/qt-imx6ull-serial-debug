@@ -9,6 +9,10 @@
 #include <QNetworkDatagram>
 #include <QNetworkProxy>
 #include <QProcess>
+#include <QProcessEnvironment>
+#include <QThread>
+#include <QElapsedTimer>
+#include <QTimer>
 #include <QStandardPaths>
 
 static QHostAddress toHost(const QString &text)
@@ -284,10 +288,58 @@ qint64 UdpTransport::send(const QByteArray &data)
 
 /* ------------------------------- SSH ------------------------------- */
 
+/* 去掉 CSI / OSC 等控制序列 */
+static QString sshStripAnsi(const QString &in)
+{
+    QString out;
+    out.reserve(in.size());
+    int i = 0;
+    while (i < in.size()) {
+        const QChar c = in.at(i);
+        if (c != QChar(0x1b)) {
+            out += c;
+            ++i;
+            continue;
+        }
+        if (i + 1 >= in.size())
+            break;
+        const QChar kind = in.at(i + 1);
+        if (kind == '[') {
+            int j = i + 2;
+            while (j < in.size()) {
+                const ushort u = in.at(j).unicode();
+                if (u >= 0x40 && u <= 0x7e)
+                    break;
+                ++j;
+            }
+            i = (j < in.size()) ? j + 1 : in.size();
+        } else if (kind == ']') {
+            int j = i + 2;
+            while (j < in.size() && in.at(j) != QChar(0x07))
+                ++j;
+            i = (j < in.size()) ? j + 1 : in.size();
+        } else {
+            i += 2;
+        }
+    }
+    return out;
+}
+
 SshTransport::SshTransport(const NetConfig &cfg, const QString &user, QObject *parent)
-    : Transport(parent), m_cfg(cfg), m_user(user), m_proc(0), m_ready(false), m_busy(false)
+    : Transport(parent), m_cfg(cfg), m_user(user), m_proc(0), m_cmdTimer(0),
+      m_ready(false), m_busy(false)
 {
     m_ssh = QStandardPaths::findExecutable("ssh");
+
+    m_cmdTimer = new QTimer(this);
+    m_cmdTimer->setSingleShot(true);
+    m_cmdTimer->setInterval(20000);
+    connect(m_cmdTimer, &QTimer::timeout, this, [this]() {
+        if (!m_busy)
+            return;
+        emit infoText("命令超时（20 s），已截断本次输出");
+        finishCommand(-1, m_buf);
+    });
 }
 
 bool SshTransport::open()
@@ -297,51 +349,109 @@ bool SshTransport::open()
         return false;
     }
 
-    QStringList args;
-    args << "-o" << "BatchMode=yes"
-         << "-o" << "StrictHostKeyChecking=accept-new"
-         << "-o" << "HostKeyAlgorithms=+ssh-rsa"
-         << "-o" << "PubkeyAcceptedKeyTypes=+ssh-rsa"
-         << "-o" << "LogLevel=ERROR"
-         << "-o" << "ConnectTimeout=6"
-         << "-p" << QString::number(m_cfg.remotePort)
-         << (m_user.isEmpty() ? m_cfg.remoteAddr : m_user + "@" + m_cfg.remoteAddr)
-         << "echo SNT_OK";
+    QStringList common;
+    common << "-o" << "BatchMode=yes"
+           << "-o" << "StrictHostKeyChecking=accept-new"
+           << "-o" << "HostKeyAlgorithms=+ssh-rsa"
+           << "-o" << "PubkeyAcceptedKeyTypes=+ssh-rsa"
+           << "-o" << "LogLevel=ERROR"
+           << "-o" << "ConnectTimeout=6"
+           << "-p" << QString::number(m_cfg.remotePort)
+           << (m_user.isEmpty() ? m_cfg.remoteAddr : m_user + "@" + m_cfg.remoteAddr);
 
-    QProcess probe;
-    probe.start(m_ssh, args);
-    if (!probe.waitForStarted(3000)) {
-        emit errorText("ssh 启动失败");
-        return false;
+    /* 先用一次性命令验证权限，错误信息更直观 */
+    {
+        QStringList probeArgs = common;
+        probeArgs << "echo SNT_OK";
+        QProcess probe;
+        probe.start(m_ssh, probeArgs);
+        if (!probe.waitForStarted(3000)) {
+            emit errorText("ssh 启动失败");
+            return false;
+        }
+        if (!probe.waitForFinished(9000)) {
+            probe.kill();
+            emit errorText("SSH 连接超时");
+            return false;
+        }
+        const QString out = QString::fromLocal8Bit(probe.readAllStandardOutput());
+        const QString err = QString::fromLocal8Bit(probe.readAllStandardError()).trimmed();
+        if (probe.exitCode() != 0 || !out.contains("SNT_OK")) {
+            emit errorText(QString("SSH 连接失败：%1").arg(err.isEmpty() ? out.trimmed() : err));
+            return false;
+        }
     }
-    if (!probe.waitForFinished(9000)) {
-        probe.kill();
-        emit errorText("SSH 连接超时");
+
+    /* 常驻会话：分配 PTY，只登录一次 */
+    m_proc = new QProcess(this);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("TERM", "dumb");
+    m_proc->setProcessEnvironment(env);
+
+    m_proc->start(m_ssh, QStringList() << "-tt" << common);
+    if (!m_proc->waitForStarted(5000)) {
+        emit errorText("常驻会话启动失败");
+        delete m_proc;
+        m_proc = 0;
         return false;
     }
 
-    const QString out = QString::fromLocal8Bit(probe.readAllStandardOutput());
-    const QString err = QString::fromLocal8Bit(probe.readAllStandardError()).trimmed();
-    if (probe.exitCode() != 0 || !out.contains("SNT_OK")) {
-        emit errorText(QString("SSH 连接失败：%1").arg(err.isEmpty() ? out.trimmed() : err));
+    /* 等首个提示符，确认 shell 已就绪 */
+    QByteArray seen;
+    QElapsedTimer wait;
+    wait.start();
+    while (wait.elapsed() < 9000 && m_proc->state() == QProcess::Running) {
+        m_proc->waitForReadyRead(250);
+        seen += m_proc->readAllStandardOutput();
+        if (seen.contains('#') || seen.contains('$'))
+            break;
+    }
+    if (seen.isEmpty()) {
+        emit errorText("SSH 会话没有响应（可能被拒绝或网络不通）");
+        m_proc->kill();
+        m_proc->deleteLater();
+        m_proc = 0;
         return false;
     }
+
+    /* 关回显、清提示符，输出就只剩命令结果 */
+    m_proc->write("stty -echo 2>/dev/null; PS1=''; PS2=''\n");
+    m_proc->waitForBytesWritten(300);
+    QThread::msleep(250);
+    m_proc->readAllStandardOutput();
+
+    connect(m_proc, &QProcess::readyReadStandardOutput, this, &SshTransport::onOutput);
+    connect(m_proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+            this, [this](int, QProcess::ExitStatus) {
+        if (m_ready) {
+            m_ready = false;
+            emit infoText("SSH 会话已结束");
+            emit closed();
+        }
+    });
 
     m_ready = true;
     emit opened();
-    emit infoText("SSH 已就绪：发送框里每行会作为一条远程命令执行（需免密登录）");
+    emit infoText("SSH 常驻会话已建立：cd、环境变量在会话内保持");
     return true;
 }
 
 void SshTransport::close()
 {
+    if (m_cmdTimer)
+        m_cmdTimer->stop();
     if (m_proc) {
-        m_proc->kill();
+        m_proc->write("exit\n");
+        m_proc->waitForFinished(600);
+        if (m_proc->state() != QProcess::NotRunning)
+            m_proc->kill();
         m_proc->deleteLater();
         m_proc = 0;
     }
     m_queue.clear();
+    m_buf.clear();
     m_busy = false;
+    m_pending.clear();
     if (m_ready) {
         m_ready = false;
         emit closed();
@@ -367,42 +477,9 @@ qint64 SshTransport::send(const QByteArray &data)
     text.replace("\r\n", "\n");
     const QStringList lines = text.split('\n');
     for (int i = 0; i < lines.size(); ++i) {
-        QString cmd = lines.at(i).trimmed();
-        if (cmd.isEmpty())
-            continue;
-
-        /* cd 单独处理：非交互 ssh 每条命令一个新会话，靠前缀模拟“保持目录” */
-        if (cmd == "cd" || cmd.startsWith("cd ") || cmd.startsWith("cd\t")) {
-            QString dir = cmd.mid(2).trimmed();
-            dir.remove(QChar('\''));                  /* 简单去引号 */
-            dir.remove(QChar('"'));
-            if (dir.isEmpty() || dir == "~")
-                m_cwd = "/root";
-            else if (dir == "-")
-                ;                                       /* 忽略，保持原目录 */
-            else if (dir.startsWith("/"))
-                m_cwd = dir;
-            else if (dir == ".")
-                ;
-            else if (dir == "..") {
-                const int p = m_cwd.lastIndexOf('/');
-                m_cwd = (p > 0) ? m_cwd.left(p) : "/";
-            } else
-                m_cwd = (m_cwd.isEmpty() ? "/root" : m_cwd) + (m_cwd.endsWith('/') ? "" : "/") + dir;
-
-            emit infoText(QString("工作目录 → %1（后续命令自动 cd 过去）").arg(m_cwd));
-            continue;
-        }
-        /* 非交互 shell 不加载别名，常见的 ll/la 直接展开 */
-        if (cmd == "ll")
-            cmd = "ls -l";
-        else if (cmd.startsWith("ll "))
-            cmd = "ls -l " + cmd.mid(3);
-        else if (cmd == "la")
-            cmd = "ls -la";
-        else if (cmd.startsWith("la "))
-            cmd = "ls -la " + cmd.mid(3);
-        m_queue.append(cmd);
+        const QString cmd = lines.at(i).trimmed();
+        if (!cmd.isEmpty())
+            m_queue.append(cmd);
     }
     if (!m_busy && !m_queue.isEmpty())
         runNext(m_queue.takeFirst());
@@ -411,46 +488,73 @@ qint64 SshTransport::send(const QByteArray &data)
 
 void SshTransport::runNext(const QString &cmd)
 {
-    if (!m_proc) {
-        m_proc = new QProcess(this);
-        connect(m_proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-                this, [this](int code, QProcess::ExitStatus) {
-            QByteArray out = m_proc->readAllStandardOutput();
-            QByteArray err = m_proc->readAllStandardError();
-            if (!out.endsWith('\n'))
-                out += '\n';
-            if (!err.isEmpty() && !err.endsWith('\n'))
-                err += '\n';
-            if (!out.isEmpty())
-                emit dataReceived(out);
-            if (!err.isEmpty())
-                emit dataReceived(err);
-            if (code == 127)
-                emit infoText("退出码 127：非交互 shell 不加载别名，ll/la 请改用 ls -l");
-            else if (code != 0)
-                emit infoText(QString("SSH 命令退出码 %1").arg(code));
-            m_busy = false;
-            if (!m_queue.isEmpty())
-                runNext(m_queue.takeFirst());
-        });
+    if (!m_proc || m_proc->state() != QProcess::Running) {
+        emit errorText("SSH 会话不可用");
+        return;
     }
 
-    QString wire = cmd;
-    if (!m_cwd.isEmpty())
-        wire = QString("cd %1 && %2").arg(m_cwd, cmd);
-
-    QStringList args;
-    args << "-o" << "BatchMode=yes"
-         << "-o" << "StrictHostKeyChecking=accept-new"
-         << "-o" << "HostKeyAlgorithms=+ssh-rsa"
-         << "-o" << "PubkeyAcceptedKeyTypes=+ssh-rsa"
-         << "-o" << "LogLevel=ERROR"
-         << "-o" << "ConnectTimeout=6"
-         << "-p" << QString::number(m_cfg.remotePort)
-         << (m_user.isEmpty() ? m_cfg.remoteAddr : m_user + "@" + m_cfg.remoteAddr)
-         << wire;
-
+    m_pending = cmd;
+    m_buf.clear();
     m_busy = true;
-    emit infoText(QString("SSH $ %1").arg(wire));
-    m_proc->start(m_ssh, args);
+    m_cmdTimer->start();
+
+    /* 结束标记带上退出码，用来切分每条命令的输出 */
+    m_proc->write(cmd.toUtf8() + "; echo __SNT_DONE__$?\n");
+    emit infoText(QString("SSH $ %1").arg(cmd));
+}
+
+void SshTransport::onOutput()
+{
+    m_buf += m_proc->readAllStandardOutput();
+
+    const int idx = m_buf.indexOf("__SNT_DONE__");
+    if (idx < 0)
+        return;
+    const int eol = m_buf.indexOf('\n', idx);
+    if (eol < 0)
+        return;
+
+    const QByteArray codeText = m_buf.mid(idx + 12, eol - idx - 12).trimmed();
+    const int code = codeText.toInt();
+    const QByteArray body = m_buf.left(idx);
+    m_buf.remove(0, eol + 1);
+
+    finishCommand(code, body);
+}
+
+QString SshTransport::cleanOutput(const QString &in) const
+{
+    QString text = sshStripAnsi(in);
+    text.replace("\r\n", "\n");
+    text.replace('\r', '\n');
+
+    QStringList lines = text.split('\n');
+    /* 万一 echo 没关掉，第一行就是命令本身 */
+    while (!lines.isEmpty() && lines.first().trimmed() == m_pending.trimmed())
+        lines.removeFirst();
+    while (!lines.isEmpty() && lines.last().trimmed().isEmpty())
+        lines.removeLast();
+
+    return lines.join("\n");
+}
+
+void SshTransport::finishCommand(int code, const QByteArray &body)
+{
+    m_cmdTimer->stop();
+
+    const QString out = cleanOutput(QString::fromLocal8Bit(body));
+    if (!out.isEmpty())
+        emit dataReceived((out + "\n").toUtf8());
+
+    if (code == 127)
+        emit infoText("退出码 127：命令不存在（非交互 shell 不加载别名）");
+    else if (code > 0)
+        emit infoText(QString("退出码 %1").arg(code));
+    else if (code < 0)
+        emit infoText("命令未正常结束");
+
+    m_busy = false;
+    m_pending.clear();
+    if (!m_queue.isEmpty())
+        runNext(m_queue.takeFirst());
 }

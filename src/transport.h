@@ -13,6 +13,7 @@ class QTcpSocket;
 class QTcpServer;
 class QUdpSocket;
 class QProcess;
+class QTimer;
 QT_END_NAMESPACE
 
 /* 统一的通信通道抽象：串口 / TCP客户端 / TCP服务端 / UDP 共用一套收发接口 */
@@ -132,15 +133,20 @@ public:
 
 private:
     void runNext(const QString &cmd);
+    void onOutput();
+    void finishCommand(int code, const QByteArray &body);
+    QString cleanOutput(const QString &in) const;
 
     NetConfig m_cfg;
     QString m_user;
     QString m_ssh;
     QProcess *m_proc;
+    QTimer *m_cmdTimer;
     QStringList m_queue;
+    QByteArray m_buf;
+    QString m_pending;
     bool m_ready;
     bool m_busy;
-    QString m_cwd;          /* 记住 cd 的目录，后续命令自动加前缀 */
 };
 
 class UdpTransport : public Transport

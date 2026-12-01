@@ -49,7 +49,9 @@
 - 收发字节数 / 帧数统计，运行时长
 
 ### 网络调试
-- **SSH 命令**：调用本机 ssh 客户端，把发送框里每行当作远程命令执行（需免密登录），适合直接跑 shell 命令
+- **SSH 命令**：调用本机 ssh 建立常驻 PTY 会话（需免密登录），发送框每行一条命令
+  - `cd`、`export`、`alias` 在会话内保持；输出会去掉提示符、回显与 ANSI 控制符
+  - 每条命令用 `__SNT_DONE__<退出码>` 标记切分，超时 20 s 自动截断
   - SSH / Linux shell 下点「LED 亮/灭/翻转、查询状态、蜂鸣」会自动翻译成正点原子文档里的标准命令：
     先 `echo none > /sys/class/leds/sys-led/trigger` 切走 heartbeat，再写 brightness；蜂鸣器直接写 brightness
   - 识别到 U-Boot 时外设按钮置灰：U-Boot 没有 LED/蜂鸣器服务
