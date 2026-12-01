@@ -123,7 +123,8 @@ class SshTransport : public Transport
 {
     Q_OBJECT
 public:
-    explicit SshTransport(const NetConfig &cfg, const QString &user, QObject *parent = 0);
+    explicit SshTransport(const NetConfig &cfg, const QString &user, bool terminal = true,
+                          QObject *parent = 0);
 
     bool open();
     void close();
@@ -147,6 +148,7 @@ private:
     QString m_pending;
     bool m_ready;
     bool m_busy;
+    bool m_terminal;        /* true: 保留提示符与回显，按终端方式收发 */
 };
 
 class UdpTransport : public Transport

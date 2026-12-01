@@ -374,6 +374,11 @@ QWidget *MainWindow::buildLeftPanel()
     ng->addWidget(makeFieldLabel("目标端口"), 4, 0);
     ng->addWidget(m_remotePortSpin, 4, 1);
 
+    m_sshTermChk = new QCheckBox("SSH 终端模式（保留提示符与回显）");
+    m_sshTermChk->setChecked(true);
+    m_sshTermChk->setToolTip("勾选：像终端一样一直敲命令，回车发送\n取消：每条命令独立输出，只显示结果");
+    ng->addWidget(m_sshTermChk, 5, 0, 1, 2);
+
     m_connStack->addWidget(serialPage);
     m_connStack->addWidget(netPage);
     cl->addWidget(m_connStack);
@@ -668,6 +673,8 @@ void MainWindow::applyNetUi()
     m_remoteAddrEdit->setEnabled(editable && proto != 1);
     m_remotePortSpin->setEnabled(editable && proto != 1);
     m_remoteAddrEdit->setPlaceholderText(proto == 3 ? "root@192.168.137.91" : "开发板 IP");
+    if (m_sshTermChk)
+        m_sshTermChk->setEnabled(editable && proto == 3);
 }
 
 /* ---------------------------- 连接管理 ---------------------------- */
@@ -723,7 +730,8 @@ void MainWindow::toggleConnection()
                 host = host.mid(at + 1);
             }
             m_netCfg.remoteAddr = host;
-            t = new SshTransport(m_netCfg, user, this);
+            t = new SshTransport(m_netCfg, user,
+                                 m_sshTermChk ? m_sshTermChk->isChecked() : true, this);
         }
         else if (m_netCfg.mode == 1)
             t = new TcpServerTransport(m_netCfg, this);
@@ -757,6 +765,15 @@ void MainWindow::onOpened()
         m_statusLeft->setText(QString("已连接 · 板端代理 %1:%2")
                               .arg(m_netCfg.remoteAddr).arg(m_netCfg.remotePort));
         appendNotice("当前是板端代理：只认 LED/BEEP/STATUS 等指令；发 EXIT 会退出代理（串口回到 shell，本连接断开）", "#38bdf8");
+    }
+
+    /* SSH 终端：先发个空行，让远端把提示符打出来 */
+    if (m_mode == 1 && m_protoBox && m_protoBox->currentIndex() == 3
+        && m_sshTermChk && m_sshTermChk->isChecked()) {
+        QTimer::singleShot(300, this, [this]() {
+            if (m_transport && m_transport->isOpen())
+                m_transport->send("\n");
+        });
     }
 
     /* 网络直连板端代理时，自动同步一次板载状态；SSH 是 shell，不能发设备指令 */
@@ -1178,12 +1195,16 @@ void MainWindow::sendData()
     }
 
     const QString text = m_sendEdit->toPlainText();
-    if (text.trimmed().isEmpty())
+    const bool termMode = (m_mode == 1 && m_protoBox && m_protoBox->currentIndex() == 3
+                           && m_sshTermChk && m_sshTermChk->isChecked());
+    if (text.trimmed().isEmpty() && !termMode)
         return;
 
     QByteArray payload;
     QString err;
-    if (!buildPayload(text, m_hexSendChk->isChecked(), m_crlfChk->isChecked(), &payload, &err)) {
+    if (termMode) {
+        payload = text.toUtf8() + "\n";
+    } else if (!buildPayload(text, m_hexSendChk->isChecked(), m_crlfChk->isChecked(), &payload, &err)) {
         appendNotice("发送失败：" + err, "#f87171");
         return;
     }
@@ -1501,8 +1522,17 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *ev)
 {
     if (obj == m_sendEdit && ev->type() == QEvent::KeyPress) {
         QKeyEvent *ke = static_cast<QKeyEvent *>(ev);
-        if ((ke->modifiers() & Qt::ControlModifier) &&
-                (ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter)) {
+        const bool enter = (ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter);
+
+        /* SSH 终端模式：回车直接发送，输入框清空，像终端一样连续敲 */
+        const bool termMode = (m_mode == 1 && m_protoBox && m_protoBox->currentIndex() == 3
+                               && m_sshTermChk && m_sshTermChk->isChecked());
+        if (termMode && enter && !(ke->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier))) {
+            sendData();
+            m_sendEdit->clear();
+            return true;
+        }
+        if ((ke->modifiers() & Qt::ControlModifier) && enter) {
             sendData();
             return true;
         }

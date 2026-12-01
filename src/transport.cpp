@@ -325,9 +325,9 @@ static QString sshStripAnsi(const QString &in)
     return out;
 }
 
-SshTransport::SshTransport(const NetConfig &cfg, const QString &user, QObject *parent)
+SshTransport::SshTransport(const NetConfig &cfg, const QString &user, bool terminal, QObject *parent)
     : Transport(parent), m_cfg(cfg), m_user(user), m_proc(0), m_cmdTimer(0),
-      m_ready(false), m_busy(false)
+      m_ready(false), m_busy(false), m_terminal(terminal)
 {
     m_ssh = QStandardPaths::findExecutable("ssh");
 
@@ -414,11 +414,16 @@ bool SshTransport::open()
         return false;
     }
 
-    /* 关回显、清提示符，输出就只剩命令结果 */
-    m_proc->write("stty -echo 2>/dev/null; PS1=''; PS2=''\n");
-    m_proc->waitForBytesWritten(300);
-    QThread::msleep(250);
-    m_proc->readAllStandardOutput();
+    if (!m_terminal) {
+        /* 命令模式：关回显、清提示符，输出只剩结果 */
+        m_proc->write("stty -echo 2>/dev/null; PS1=''; PS2=''\n");
+        m_proc->waitForBytesWritten(300);
+        QThread::msleep(250);
+        m_proc->readAllStandardOutput();
+    } else {
+        m_buf.clear();
+        m_proc->readAllStandardOutput();
+    }
 
     connect(m_proc, &QProcess::readyReadStandardOutput, this, &SshTransport::onOutput);
     connect(m_proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
@@ -432,7 +437,9 @@ bool SshTransport::open()
 
     m_ready = true;
     emit opened();
-    emit infoText("SSH 常驻会话已建立：cd、环境变量在会话内保持");
+    emit infoText(m_terminal
+        ? "SSH 终端已就绪：直接敲命令、回车发送；cd/别名在会话内保持"
+        : "SSH 命令会话已就绪：cd、环境变量在会话内保持");
     return true;
 }
 
@@ -473,6 +480,17 @@ qint64 SshTransport::send(const QByteArray &data)
     if (!m_ready)
         return -1;
 
+    if (m_terminal) {
+        QByteArray line = data;
+        while (line.endsWith('\n') || line.endsWith('\r'))
+            line.chop(1);
+        if (m_proc && m_proc->state() == QProcess::Running) {
+            m_proc->write(line + "\n");
+            return data.size();
+        }
+        return -1;
+    }
+
     QString text = QString::fromLocal8Bit(data);
     text.replace("\r\n", "\n");
     const QStringList lines = text.split('\n');
@@ -505,6 +523,13 @@ void SshTransport::runNext(const QString &cmd)
 
 void SshTransport::onOutput()
 {
+    if (m_terminal) {
+        const QByteArray raw = m_proc->readAllStandardOutput();
+        if (!raw.isEmpty())
+            emit dataReceived(raw);
+        return;
+    }
+
     m_buf += m_proc->readAllStandardOutput();
 
     const int idx = m_buf.indexOf("__SNT_DONE__");
