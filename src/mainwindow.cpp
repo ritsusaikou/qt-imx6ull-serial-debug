@@ -152,6 +152,7 @@ void MainWindow::buildUi()
     connect(m_device, &DevicePanel::connectRequested, this, &MainWindow::onQuickNetConnect);
     connect(m_device, &DevicePanel::startAgentRequested, this, &MainWindow::onStartAgent);
     connect(m_device, &DevicePanel::startAgentDaemonRequested, this, &MainWindow::onStartAgentDaemon);
+    connect(m_device, &DevicePanel::sshConnectRequested, this, &MainWindow::onQuickSshConnect);
     connect(m_device, &DevicePanel::probeIpRequested, this, &MainWindow::probeBoardIp);
     connect(m_device, &DevicePanel::deployAgentRequested, this, &MainWindow::deployAgent);
     connect(m_device, &DevicePanel::helpRequested, this, &MainWindow::showProtocolHelp);
@@ -348,7 +349,7 @@ QWidget *MainWindow::buildLeftPanel()
     ng->setColumnStretch(1, 1);
 
     m_protoBox = new QComboBox;
-    m_protoBox->addItems(QStringList() << "TCP 客户端" << "TCP 服务端" << "UDP");
+    m_protoBox->addItems(QStringList() << "TCP 客户端" << "TCP 服务端" << "UDP" << "SSH 命令");
     m_localAddrEdit = new QLineEdit("0.0.0.0");
     m_localPortSpin = new QSpinBox;
     m_localPortSpin->setRange(1, 65535);
@@ -374,6 +375,21 @@ QWidget *MainWindow::buildLeftPanel()
     m_connStack->addWidget(serialPage);
     m_connStack->addWidget(netPage);
     cl->addWidget(m_connStack);
+
+    connect(m_protoBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        if (m_connected)
+            return;
+        if (idx == 3 && m_remotePortSpin->value() == 8888)
+            m_remotePortSpin->setValue(22);
+        else if (idx != 3 && m_remotePortSpin->value() == 22)
+            m_remotePortSpin->setValue(8888);
+        applyNetUi();
+        if (m_openHint)
+            m_openHint->setText(idx == 3
+                ? "SSH 走本机 ssh 客户端，目标地址可写 root@IP，需免密登录"
+                : (m_mode == 0 ? "提示：开发板调试口默认 115200-8-N-1"
+                               : "提示：TCP 客户端连 192.168.137.91:8888 即可控制开发板"));
+    });
 
     m_openBtn = new QPushButton("打开串口");
     m_openBtn->setObjectName("primary");
@@ -646,8 +662,6 @@ void MainWindow::onModeSelected(int mode)
         toggleConnection();
 
     m_mode = mode;
-    if (mode == 1 && m_stage == StageUboot)
-        appendNotice("当前是 U-Boot：板端代理不可用，网络调试只能对 U-Boot 自身的网络功能（tftp/ping）", "#fbbf24");
     if (m_device)
         m_device->setSerialChannel(mode == 0);
     m_connStack->setCurrentIndex(mode);
@@ -677,10 +691,12 @@ void MainWindow::applyNetUi()
     const bool netMode = (m_mode == 1);
     const bool editable = netMode && !m_connected;
     m_protoBox->setEnabled(editable);
-    m_localAddrEdit->setEnabled(editable && m_protoBox->currentIndex() != 0);
-    m_localPortSpin->setEnabled(editable && m_protoBox->currentIndex() != 0);
-    m_remoteAddrEdit->setEnabled(editable && m_protoBox->currentIndex() != 1);
-    m_remotePortSpin->setEnabled(editable && m_protoBox->currentIndex() != 1);
+    const int proto = m_protoBox->currentIndex();
+    m_localAddrEdit->setEnabled(editable && proto != 0 && proto != 3);
+    m_localPortSpin->setEnabled(editable && proto != 0 && proto != 3);
+    m_remoteAddrEdit->setEnabled(editable && proto != 1);
+    m_remotePortSpin->setEnabled(editable && proto != 1);
+    m_remoteAddrEdit->setPlaceholderText(proto == 3 ? "root@192.168.137.91" : "开发板 IP");
 }
 
 /* ---------------------------- 连接管理 ---------------------------- */
@@ -727,6 +743,17 @@ void MainWindow::toggleConnection()
         Transport *t = 0;
         if (m_netCfg.mode == 0)
             t = new TcpClientTransport(m_netCfg, this);
+        else if (m_netCfg.mode == 3) {
+            QString host = m_netCfg.remoteAddr;
+            QString user = "root";
+            const int at = host.indexOf('@');
+            if (at > 0) {
+                user = host.left(at);
+                host = host.mid(at + 1);
+            }
+            m_netCfg.remoteAddr = host;
+            t = new SshTransport(m_netCfg, user, this);
+        }
         else if (m_netCfg.mode == 1)
             t = new TcpServerTransport(m_netCfg, this);
         else
@@ -753,8 +780,8 @@ void MainWindow::onOpened()
     appendNotice(QString("连接已建立：%1").arg(desc), "#4ade80");
     m_statusLeft->setText(QString("已连接 · %1").arg(desc));
 
-    /* 网络直连板端代理时，自动同步一次板载状态 */
-    if (m_mode == 1) {
+    /* 网络直连板端代理时，自动同步一次板载状态；SSH 是 shell，不能发设备指令 */
+    if (m_mode == 1 && m_protoBox->currentIndex() != 3) {
         QTimer::singleShot(400, this, [this]() {
             if (m_transport && m_transport->isOpen())
                 onDeviceCommand(QString::fromUtf8(Proto::kStatus));
@@ -842,11 +869,9 @@ void MainWindow::setBoardStage(BoardStage s)
         m_stageLabel->setStyleSheet(QString("color:%1;").arg(color));
     }
 
-    if (s == StageLinux && prev != StageLinux) {
-        appendNotice("检测到 Linux shell：可先“探测 IP”，再切到网络调试", "#4ade80");
-    } else if (s == StageUboot && prev != StageUboot) {
-        appendNotice("检测到 U-Boot：只能串口调试，板端代理与网络调试尚不可用", "#fbbf24");
-    }
+    /* 阶段只作为顶栏提示，不干预串口收发；Linux 起来时给一次切网络的建议 */
+    if (s == StageLinux && prev != StageLinux)
+        appendNotice("检测到 Linux shell：可“探测 IP”后切到网络调试（SSH 或板端代理）", "#4ade80");
 }
 
 static QString stripAnsiForStage(const QString &in)
@@ -1210,6 +1235,22 @@ void MainWindow::onDeviceCommand(const QString &cmd)
     ++m_txFrames;
     updateCounters();
     appendLog(tagPrefix("TX·设备"), QColor("#22d3ee"), " " + cmd);
+}
+
+void MainWindow::onQuickSshConnect()
+{
+    if (m_connected)
+        toggleConnection();
+
+    QString ip = m_device->boardAddress();
+    if (ip.isEmpty())
+        ip = m_remoteAddrEdit->text().trimmed();
+    m_remoteAddrEdit->setText(ip);
+    m_remotePortSpin->setValue(22);
+    m_protoBox->setCurrentIndex(3);
+    m_modeNetBtn->setChecked(true);
+    onModeSelected(1);
+    toggleConnection();
 }
 
 void MainWindow::onQuickNetConnect()

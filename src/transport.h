@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QByteArray>
 #include <QString>
+#include <QStringList>
 #include <QList>
 
 QT_BEGIN_NAMESPACE
@@ -11,6 +12,7 @@ class QSerialPort;
 class QTcpSocket;
 class QTcpServer;
 class QUdpSocket;
+class QProcess;
 QT_END_NAMESPACE
 
 /* 统一的通信通道抽象：串口 / TCP客户端 / TCP服务端 / UDP 共用一套收发接口 */
@@ -112,6 +114,32 @@ private:
     QTcpServer *m_server;
     QList<QTcpSocket *> m_clients;
     NetConfig m_cfg;
+};
+
+/* SSH 命令通道：调用本机 ssh 客户端执行单条命令，输出回显到日志。
+   需要免密登录（密钥）；不做交互式终端。 */
+class SshTransport : public Transport
+{
+    Q_OBJECT
+public:
+    explicit SshTransport(const NetConfig &cfg, const QString &user, QObject *parent = 0);
+
+    bool open();
+    void close();
+    bool isOpen() const;
+    QString describe() const;
+    qint64 send(const QByteArray &data);
+
+private:
+    void runNext(const QString &cmd);
+
+    NetConfig m_cfg;
+    QString m_user;
+    QString m_ssh;
+    QProcess *m_proc;
+    QStringList m_queue;
+    bool m_ready;
+    bool m_busy;
 };
 
 class UdpTransport : public Transport

@@ -36,6 +36,7 @@ signals:
     void probeIpRequested();
     void deployAgentRequested();
     void startAgentDaemonRequested();
+    void sshConnectRequested();
     void helpRequested();
 
 private:
@@ -54,6 +55,7 @@ private:
     QPushButton *m_probeBtn;
     QPushButton *m_deployBtn;
     QPushButton *m_bgAgentBtn;
+    QPushButton *m_sshBtn;
 
     QLabel *m_ledDot;
     QLabel *m_ledText;

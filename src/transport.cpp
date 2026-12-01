@@ -8,6 +8,8 @@
 #include <QHostAddress>
 #include <QNetworkDatagram>
 #include <QNetworkProxy>
+#include <QProcess>
+#include <QStandardPaths>
 
 static QHostAddress toHost(const QString &text)
 {
@@ -278,4 +280,138 @@ qint64 UdpTransport::send(const QByteArray &data)
         return -1;
     return m_socket->writeDatagram(data, QHostAddress(m_cfg.remoteAddr),
                                    static_cast<quint16>(m_cfg.remotePort));
+}
+
+/* ------------------------------- SSH ------------------------------- */
+
+SshTransport::SshTransport(const NetConfig &cfg, const QString &user, QObject *parent)
+    : Transport(parent), m_cfg(cfg), m_user(user), m_proc(0), m_ready(false), m_busy(false)
+{
+    m_ssh = QStandardPaths::findExecutable("ssh");
+}
+
+bool SshTransport::open()
+{
+    if (m_ssh.isEmpty()) {
+        emit errorText("未找到 ssh 命令：请先安装 OpenSSH 客户端，或改用板端代理");
+        return false;
+    }
+
+    QStringList args;
+    args << "-o" << "BatchMode=yes"
+         << "-o" << "StrictHostKeyChecking=accept-new"
+         << "-o" << "HostKeyAlgorithms=+ssh-rsa"
+         << "-o" << "PubkeyAcceptedKeyTypes=+ssh-rsa"
+         << "-o" << "LogLevel=ERROR"
+         << "-o" << "ConnectTimeout=6"
+         << "-p" << QString::number(m_cfg.remotePort)
+         << (m_user.isEmpty() ? m_cfg.remoteAddr : m_user + "@" + m_cfg.remoteAddr)
+         << "echo SNT_OK";
+
+    QProcess probe;
+    probe.start(m_ssh, args);
+    if (!probe.waitForStarted(3000)) {
+        emit errorText("ssh 启动失败");
+        return false;
+    }
+    if (!probe.waitForFinished(9000)) {
+        probe.kill();
+        emit errorText("SSH 连接超时");
+        return false;
+    }
+
+    const QString out = QString::fromLocal8Bit(probe.readAllStandardOutput());
+    const QString err = QString::fromLocal8Bit(probe.readAllStandardError()).trimmed();
+    if (probe.exitCode() != 0 || !out.contains("SNT_OK")) {
+        emit errorText(QString("SSH 连接失败：%1").arg(err.isEmpty() ? out.trimmed() : err));
+        return false;
+    }
+
+    m_ready = true;
+    emit opened();
+    emit infoText("SSH 已就绪：发送框里每行会作为一条远程命令执行（需免密登录）");
+    return true;
+}
+
+void SshTransport::close()
+{
+    if (m_proc) {
+        m_proc->kill();
+        m_proc->deleteLater();
+        m_proc = 0;
+    }
+    m_queue.clear();
+    m_busy = false;
+    if (m_ready) {
+        m_ready = false;
+        emit closed();
+    }
+}
+
+bool SshTransport::isOpen() const
+{
+    return m_ready;
+}
+
+QString SshTransport::describe() const
+{
+    return QString("SSH %1@%2:%3").arg(m_user, m_cfg.remoteAddr).arg(m_cfg.remotePort);
+}
+
+qint64 SshTransport::send(const QByteArray &data)
+{
+    if (!m_ready)
+        return -1;
+
+    QString text = QString::fromLocal8Bit(data);
+    text.replace("\r\n", "\n");
+    const QStringList lines = text.split('\n');
+    for (int i = 0; i < lines.size(); ++i) {
+        const QString cmd = lines.at(i).trimmed();
+        if (!cmd.isEmpty())
+            m_queue.append(cmd);
+    }
+    if (!m_busy && !m_queue.isEmpty())
+        runNext(m_queue.takeFirst());
+    return data.size();
+}
+
+void SshTransport::runNext(const QString &cmd)
+{
+    if (!m_proc) {
+        m_proc = new QProcess(this);
+        connect(m_proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                this, [this](int code, QProcess::ExitStatus) {
+            QByteArray out = m_proc->readAllStandardOutput();
+            QByteArray err = m_proc->readAllStandardError();
+            if (!out.endsWith('\n'))
+                out += '\n';
+            if (!err.isEmpty() && !err.endsWith('\n'))
+                err += '\n';
+            if (!out.isEmpty())
+                emit dataReceived(out);
+            if (!err.isEmpty())
+                emit dataReceived(err);
+            if (code != 0)
+                emit infoText(QString("SSH 命令退出码 %1").arg(code));
+            m_busy = false;
+            if (!m_queue.isEmpty())
+                runNext(m_queue.takeFirst());
+        });
+    }
+
+    QStringList args;
+    args << "-o" << "BatchMode=yes"
+         << "-o" << "StrictHostKeyChecking=accept-new"
+         << "-o" << "HostKeyAlgorithms=+ssh-rsa"
+         << "-o" << "PubkeyAcceptedKeyTypes=+ssh-rsa"
+         << "-o" << "LogLevel=ERROR"
+         << "-o" << "ConnectTimeout=6"
+         << "-p" << QString::number(m_cfg.remotePort)
+         << (m_user.isEmpty() ? m_cfg.remoteAddr : m_user + "@" + m_cfg.remoteAddr)
+         << cmd;
+
+    m_busy = true;
+    emit infoText(QString("SSH $ %1").arg(cmd));
+    m_proc->start(m_ssh, args);
 }

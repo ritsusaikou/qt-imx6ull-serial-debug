@@ -62,6 +62,7 @@ private slots:
     void sendQuick(const QString &text);
     void onDeviceCommand(const QString &cmd);
     void onQuickNetConnect();
+    void onQuickSshConnect();
     void onStartAgent();
     void onStartAgentDaemon();
     void showProtocolHelp();

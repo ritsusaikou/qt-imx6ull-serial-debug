@@ -79,6 +79,11 @@ void DevicePanel::buildUi()
     addrRow->addWidget(m_connectBtn);
     nb->addLayout(addrRow);
 
+    m_sshBtn = new QPushButton("SSH 登录（22，需免密）");
+    m_sshBtn->setObjectName("ghost");
+    m_sshBtn->setToolTip("用本机 ssh 客户端连板子，目标地址支持 root@IP");
+    nb->addWidget(m_sshBtn);
+
     QLabel *hint = new QLabel("板端运行 board_agent.py 后即可连接");
     hint->setObjectName("hint");
     hint->setWordWrap(true);
@@ -112,6 +117,7 @@ void DevicePanel::buildUi()
     connect(m_probeBtn, &QPushButton::clicked, this, &DevicePanel::probeIpRequested);
     connect(m_deployBtn, &QPushButton::clicked, this, &DevicePanel::deployAgentRequested);
     connect(m_bgAgentBtn, &QPushButton::clicked, this, &DevicePanel::startAgentDaemonRequested);
+    connect(m_sshBtn, &QPushButton::clicked, this, &DevicePanel::sshConnectRequested);
 
     /* 状态卡片 */
     QGridLayout *grid = new QGridLayout;
