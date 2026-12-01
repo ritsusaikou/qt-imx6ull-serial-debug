@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/board">
+        <file alias="board_agent.py">board/board_agent.py</file>
+    </qresource>
+</RCC>

@@ -29,6 +29,8 @@
 #include <QStatusBar>
 #include <QScreen>
 #include <QGuiApplication>
+#include <QRegularExpression>
+#include <QFile>
 #include <QSerialPortInfo>
 #include <QTextStream>
 #include <QFile>
@@ -69,7 +71,11 @@ MainWindow::MainWindow(QWidget *parent)
       m_rxLineOpen(false),
       m_connected(false),
       m_rightVisible(true),
-      m_narrow(false)
+      m_narrow(false),
+      m_stage(StageUnknown),
+      m_expectIp(false),
+      m_deploying(false),
+      m_agentBytes(0)
 {
     setWindowTitle("串口 / 网络调试终端  ·  i.MX6ULL");
     setWindowIcon(Theme::appIcon());
@@ -84,6 +90,10 @@ MainWindow::MainWindow(QWidget *parent)
     m_uptimeTimer = new QTimer(this);
     connect(m_uptimeTimer, &QTimer::timeout, this, &MainWindow::updateUptime);
     m_uptimeTimer->start(1000);
+
+    m_deployTimer = new QTimer(this);
+    m_deployTimer->setInterval(30);
+    connect(m_deployTimer, &QTimer::timeout, this, &MainWindow::sendDeployChunk);
 
     refreshPorts();
 
@@ -141,6 +151,8 @@ void MainWindow::buildUi()
     connect(m_device, &DevicePanel::commandRequested, this, &MainWindow::onDeviceCommand);
     connect(m_device, &DevicePanel::connectRequested, this, &MainWindow::onQuickNetConnect);
     connect(m_device, &DevicePanel::startAgentRequested, this, &MainWindow::onStartAgent);
+    connect(m_device, &DevicePanel::probeIpRequested, this, &MainWindow::probeBoardIp);
+    connect(m_device, &DevicePanel::deployAgentRequested, this, &MainWindow::deployAgent);
     connect(m_device, &DevicePanel::helpRequested, this, &MainWindow::showProtocolHelp);
     body->addWidget(m_device);
 
@@ -215,6 +227,11 @@ QWidget *MainWindow::buildHeader()
 #endif
 
     l->addWidget(seg);
+
+    m_stageLabel = new QLabel("阶段：未识别");
+    m_stageLabel->setObjectName("pill");
+    m_stageLabel->setToolTip("串口输出里识别到的板端阶段：\nU-Boot / 内核启动 / Linux，决定能做什么");
+    l->addWidget(m_stageLabel);
 
     m_pillLabel = new QLabel("● 未连接");
     m_pillLabel->setObjectName("pill");
@@ -628,6 +645,8 @@ void MainWindow::onModeSelected(int mode)
         toggleConnection();
 
     m_mode = mode;
+    if (mode == 1 && m_stage == StageUboot)
+        appendNotice("当前是 U-Boot：板端代理不可用，网络调试只能对 U-Boot 自身的网络功能（tftp/ping）", "#fbbf24");
     if (m_device)
         m_device->setSerialChannel(mode == 0);
     m_connStack->setCurrentIndex(mode);
@@ -785,6 +804,8 @@ void MainWindow::setConnectedUi(bool on)
                                         : "提示：TCP 客户端连 192.168.137.91:8888 即可控制开发板");
         m_device->setChannel(false, "未连接");
         m_device->setSerialChannel(m_mode == 0);
+        m_stageBuf.clear();
+        setBoardStage(StageUnknown);
     }
 
     m_pillLabel->style()->unpolish(m_pillLabel);
@@ -796,6 +817,172 @@ void MainWindow::setConnectedUi(bool on)
 
 /* ---------------------------- 数据收发 ---------------------------- */
 
+/* ---------------------------- 板端阶段识别 ---------------------------- */
+
+void MainWindow::setBoardStage(BoardStage s)
+{
+    if (m_stage == s)
+        return;
+
+    const BoardStage prev = m_stage;
+    m_stage = s;
+
+    QString text;
+    QString color;
+    switch (s) {
+    case StageUboot:  text = "阶段：U-Boot";      color = "#fbbf24"; break;
+    case StageKernel: text = "阶段：内核启动";    color = "#60a5fa"; break;
+    case StageLinux:  text = "阶段：Linux 就绪";  color = "#4ade80"; break;
+    default:          text = "阶段：未识别";      color = "#94a3b8"; break;
+    }
+
+    if (m_stageLabel) {
+        m_stageLabel->setText(text);
+        m_stageLabel->setStyleSheet(QString("color:%1;").arg(color));
+    }
+
+    if (s == StageLinux && prev != StageLinux) {
+        appendNotice("检测到 Linux shell：可先“探测 IP”，再切到网络调试", "#4ade80");
+    } else if (s == StageUboot && prev != StageUboot) {
+        appendNotice("检测到 U-Boot：只能串口调试，板端代理与网络调试尚不可用", "#fbbf24");
+    }
+}
+
+static QString stripAnsiForStage(const QString &in)
+{
+    /* 去掉 ESC[... 与 OSC 序列，避免颜色码把 root@ 拆开 */
+    QString out = in;
+    out.remove(QRegularExpression("\\x1b\\[[0-9;?]*[ -/]*[@-~]"));
+    out.remove(QRegularExpression("\\x1b\\][^\\x07]*(\\x07|\\x1b\\\\)"));
+    out.remove(QRegularExpression("\\x1b."));
+    return out;
+}
+
+void MainWindow::detectStage(const QString &text)
+{
+    m_stageBuf += stripAnsiForStage(text);
+    if (m_stageBuf.size() > 6000)
+        m_stageBuf = m_stageBuf.right(3000);
+
+    /* 取“最近出现”的那一类，板子重启时能把 Linux 判回 U-Boot */
+    const int pLinux = qMax(qMax(m_stageBuf.lastIndexOf(QString("login:")),
+                                 m_stageBuf.lastIndexOf(QString("Password:"))),
+                            qMax(m_stageBuf.lastIndexOf(QString("root@")),
+                                 m_stageBuf.lastIndexOf(QString("Welcome to "))));
+    const int pUboot = qMax(qMax(m_stageBuf.lastIndexOf(QString("U-Boot 20")),
+                                 m_stageBuf.lastIndexOf(QString("Hit any key to stop autoboot"))),
+                            m_stageBuf.lastIndexOf(QString("\n=> ")));
+    const int pKernel = qMax(qMax(m_stageBuf.lastIndexOf(QString("Starting kernel")),
+                                  m_stageBuf.lastIndexOf(QString("Booting Linux"))),
+                             m_stageBuf.lastIndexOf(QString("Linux version ")));
+
+    if (pLinux < 0 && pUboot < 0 && pKernel < 0)
+        return;
+
+    if (pLinux >= pUboot && pLinux >= pKernel)
+        setBoardStage(StageLinux);
+    else if (pUboot >= pKernel)
+        setBoardStage(StageUboot);
+    else
+        setBoardStage(StageKernel);
+}
+
+/* ---------------------------- 探测与部署 ---------------------------- */
+
+void MainWindow::probeBoardIp()
+{
+    if (!m_transport || !m_transport->isOpen() || m_mode != 0) {
+        appendNotice("请先连接串口再探测板端地址", "#fbbf24");
+        return;
+    }
+    if (m_stage == StageUboot) {
+        appendNotice("当前是 U-Boot 阶段，没有 ip 命令；可手工用 printenv ipaddr 查看", "#fbbf24");
+        return;
+    }
+
+    const QByteArray cmd = "ip -4 addr show eth0 2>/dev/null || ifconfig eth0\n";
+    m_expectIp = true;
+    m_transport->send(cmd);
+    m_txBytes += cmd.size();
+    ++m_txFrames;
+    updateCounters();
+    appendLog(tagPrefix("TX·设备"), QColor("#22d3ee"), " ip addr（探测板端地址）");
+}
+
+void MainWindow::deployAgent()
+{
+    if (!m_transport || !m_transport->isOpen() || m_mode != 0) {
+        appendNotice("部署需要串口连接", "#fbbf24");
+        return;
+    }
+    if (m_stage != StageLinux) {
+        appendNotice("未检测到 Linux shell，无法部署板端代理（U-Boot 下只能串口调试）", "#fbbf24");
+        return;
+    }
+    if (m_deploying)
+        return;
+
+    QFile f(":/board/board_agent.py");
+    if (!f.open(QIODevice::ReadOnly)) {
+        appendNotice("内置代理文件缺失，无法部署", "#f87171");
+        return;
+    }
+    const QByteArray py = f.readAll();
+    f.close();
+
+    const QByteArray b64 = py.toBase64();
+    QByteArray script;
+    script += "stty -echo 2>/dev/null\n";
+    script += "cat > /root/board_agent.py.b64 <<'B64EOF'\n";
+    for (int i = 0; i < b64.size(); i += 76)
+        script += b64.mid(i, 76) + "\n";
+    script += "B64EOF\n";
+    script += "base64 -d /root/board_agent.py.b64 > /root/board_agent.py && "
+              "chmod +x /root/board_agent.py && rm -f /root/board_agent.py.b64 && "
+              "echo AGENT_OK $(wc -c < /root/board_agent.py)\n";
+    script += "stty echo 2>/dev/null\n";
+
+    m_deployData = script;
+    m_deploying = true;
+    m_agentBytes = 0;
+    m_rxLineOpen = false;
+    appendNotice(QString("开始部署板端代理（%1 KB，约 3 秒）...").arg(py.size() / 1024), "#38bdf8");
+    sendDeployChunk();
+    m_deployTimer->start();
+}
+
+void MainWindow::sendDeployChunk()
+{
+    if (m_deployData.isEmpty()) {
+        m_deployTimer->stop();
+        m_rxLineOpen = false;
+        /* 再等 0.9 秒收尾，把回显和提示符一起丢掉，日志保持干净 */
+        QTimer::singleShot(900, this, [this]() {
+            m_deploying = false;
+            m_rxLineOpen = false;
+            if (m_agentBytes > 0)
+                appendNotice(QString("代理部署完成（%1 字节），点“通过串口启动板端服务”开 8888 端口")
+                             .arg(m_agentBytes), "#4ade80");
+            else
+                appendNotice("部署结束，但没收到 AGENT_OK，请检查板端是否有 base64 与写权限", "#fbbf24");
+        });
+        return;
+    }
+    if (!m_transport || !m_transport->isOpen()) {
+        m_deployTimer->stop();
+        m_deploying = false;
+        m_deployData.clear();
+        return;
+    }
+
+    const QByteArray chunk = m_deployData.left(256);
+    m_deployData.remove(0, chunk.size());
+    m_transport->send(chunk);
+    m_txBytes += chunk.size();
+    ++m_txFrames;
+    updateCounters();
+}
+
 void MainWindow::onData(const QByteArray &data)
 {
     if (data.isEmpty())
@@ -805,6 +992,36 @@ void MainWindow::onData(const QByteArray &data)
     ++m_rxFrames;
     parseDeviceLines(data);
     updateCounters();
+
+    const QString incoming = QString::fromLocal8Bit(data);
+
+    /* 串口输出里识别板端阶段（U-Boot / 内核 / Linux） */
+    if (m_mode == 0)
+        detectStage(incoming);
+
+    /* 等 ip addr 的结果，抓第一个 IPv4 地址 */
+    if (m_expectIp) {
+        QRegularExpression re("inet (?:addr:)?([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+)");
+        QRegularExpressionMatch mt = re.match(incoming);
+        if (mt.hasMatch()) {
+            m_expectIp = false;
+            const QString ip = mt.captured(1);
+            if (m_remoteAddrEdit)
+                m_remoteAddrEdit->setText(ip);
+            if (m_device)
+                m_device->setBoardAddress(ip, m_netCfg.remotePort);
+            appendNotice(QString("板端地址：%1，可切换到网络调试").arg(ip), "#4ade80");
+        }
+    }
+
+    /* 部署期间板上会把 base64 回显回来，静默处理，只记录 ACK */
+    if (m_deploying) {
+        QRegularExpression ack("AGENT_OK ([0-9]+)");
+        QRegularExpressionMatch am = ack.match(incoming);
+        if (am.hasMatch())
+            m_agentBytes = am.captured(1).toInt();
+        return;
+    }
 
     if (m_pauseChk->isChecked())
         return;

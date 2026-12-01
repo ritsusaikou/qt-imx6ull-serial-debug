@@ -33,6 +33,8 @@ signals:
     void commandRequested(const QString &cmd);
     void connectRequested();
     void startAgentRequested();
+    void probeIpRequested();
+    void deployAgentRequested();
     void helpRequested();
 
 private:
@@ -48,6 +50,8 @@ private:
     QSpinBox    *m_portSpin;
     QPushButton *m_connectBtn;
     QPushButton *m_agentBtn;
+    QPushButton *m_probeBtn;
+    QPushButton *m_deployBtn;
 
     QLabel *m_ledDot;
     QLabel *m_ledText;

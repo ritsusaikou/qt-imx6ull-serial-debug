@@ -45,3 +45,5 @@ unix:!macx {
 win32 {
     RC_ICONS =
 }
+
+RESOURCES += resources.qrc

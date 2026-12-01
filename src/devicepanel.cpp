@@ -88,10 +88,24 @@ void DevicePanel::buildUi()
     m_agentBtn->setObjectName("ghost");
     m_agentBtn->setToolTip("向当前串口发送启动命令：\n" + QString(Proto::kAgentStart));
     nb->addWidget(m_agentBtn);
+
+    QHBoxLayout *agentRow = new QHBoxLayout;
+    agentRow->setSpacing(6);
+    m_probeBtn = new QPushButton("探测 IP");
+    m_probeBtn->setObjectName("ghost");
+    m_probeBtn->setToolTip("串口执行 ip addr，读出板端地址并填入上方输入框");
+    m_deployBtn = new QPushButton("部署代理");
+    m_deployBtn->setObjectName("ghost");
+    m_deployBtn->setToolTip("通过串口把 board_agent.py 传到板子，再启动 8888 端口");
+    agentRow->addWidget(m_probeBtn);
+    agentRow->addWidget(m_deployBtn);
+    nb->addLayout(agentRow);
     root->addWidget(netBox);
 
     connect(m_connectBtn, &QPushButton::clicked, this, &DevicePanel::connectRequested);
     connect(m_agentBtn, &QPushButton::clicked, this, &DevicePanel::startAgentRequested);
+    connect(m_probeBtn, &QPushButton::clicked, this, &DevicePanel::probeIpRequested);
+    connect(m_deployBtn, &QPushButton::clicked, this, &DevicePanel::deployAgentRequested);
 
     /* 状态卡片 */
     QGridLayout *grid = new QGridLayout;
@@ -201,6 +215,8 @@ void DevicePanel::setChannel(bool connected, const QString &text)
 void DevicePanel::setSerialChannel(bool serial)
 {
     m_agentBtn->setVisible(serial);
+    m_probeBtn->setVisible(serial);
+    m_deployBtn->setVisible(serial);
     updateEnabled();
 }
 
@@ -209,6 +225,8 @@ void DevicePanel::updateEnabled()
     m_connectBtn->setText(m_connected ? "已连接" : "连接");
     m_connectBtn->setEnabled(!m_connected);
     m_agentBtn->setEnabled(m_connected);
+    m_probeBtn->setEnabled(m_connected);
+    m_deployBtn->setEnabled(m_connected);
 }
 
 void DevicePanel::setBoardAddress(const QString &ip, int port)

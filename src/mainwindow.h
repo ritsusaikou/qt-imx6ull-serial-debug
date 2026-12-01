@@ -36,8 +36,18 @@ public:
     void openSerialSession(const QString &portName, int baud);
     void setDevicePanelVisible(bool on);
 
+    /* 板端所处阶段：决定串口能做什么、网络调试是否可用 */
+    enum BoardStage { StageUnknown, StageUboot, StageKernel, StageLinux };
+
 protected:
     bool eventFilter(QObject *obj, QEvent *ev);
+
+private:
+    void detectStage(const QString &text);
+    void setBoardStage(BoardStage s);
+    void probeBoardIp();
+    void deployAgent();
+    void sendDeployChunk();
 
 private slots:
     void onModeSelected(int mode);
@@ -130,8 +140,10 @@ private:
     DevicePanel *m_device;
 
     QWidget *m_leftPanel;
+    QLabel *m_stageLabel;
     QLabel *m_statusLeft;
     QLabel *m_statusRight;
+
 
     /* 状态 */
     Transport *m_transport;
@@ -153,6 +165,14 @@ private:
     bool m_connected;
     bool m_rightVisible;
     bool m_narrow;
+
+    BoardStage m_stage;
+    QString m_stageBuf;
+    bool m_expectIp;
+    bool m_deploying;
+    QByteArray m_deployData;
+    QTimer *m_deployTimer;
+    int m_agentBytes;
 };
 
 #endif // MAINWINDOW_H
