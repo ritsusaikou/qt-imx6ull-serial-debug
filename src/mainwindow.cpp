@@ -151,6 +151,7 @@ void MainWindow::buildUi()
     connect(m_device, &DevicePanel::commandRequested, this, &MainWindow::onDeviceCommand);
     connect(m_device, &DevicePanel::connectRequested, this, &MainWindow::onQuickNetConnect);
     connect(m_device, &DevicePanel::startAgentRequested, this, &MainWindow::onStartAgent);
+    connect(m_device, &DevicePanel::startAgentDaemonRequested, this, &MainWindow::onStartAgentDaemon);
     connect(m_device, &DevicePanel::probeIpRequested, this, &MainWindow::probeBoardIp);
     connect(m_device, &DevicePanel::deployAgentRequested, this, &MainWindow::deployAgent);
     connect(m_device, &DevicePanel::helpRequested, this, &MainWindow::showProtocolHelp);
@@ -1238,6 +1239,22 @@ void MainWindow::onStartAgent()
     updateCounters();
     appendLog(tagPrefix("TX·设备"), QColor("#22d3ee"), " " + cmd);
     appendNotice("已向调试串口发送板端服务启动命令，等待 READY 提示。", "#facc15");
+}
+
+void MainWindow::onStartAgentDaemon()
+{
+    if (!m_connected || m_mode != 0) {
+        appendNotice("请先在串口模式下连接开发板调试口。", "#f87171");
+        return;
+    }
+    const QString cmd = "python3 /root/board_agent.py --tcp 8888 --daemon --quiet >/dev/null 2>&1 &";
+    QByteArray payload = cmd.toUtf8() + "\r\n";
+    m_transport->send(payload);
+    m_txBytes += payload.size();
+    ++m_txFrames;
+    updateCounters();
+    appendLog(tagPrefix("TX·设备"), QColor("#22d3ee"), " " + cmd);
+    appendNotice("代理已后台启动，串口保持 shell；切到网络调试连 8888 即可控制外设", "#4ade80");
 }
 
 /* ------------------------------ 辅助 ------------------------------ */

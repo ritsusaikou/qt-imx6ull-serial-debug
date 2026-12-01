@@ -35,6 +35,7 @@ signals:
     void startAgentRequested();
     void probeIpRequested();
     void deployAgentRequested();
+    void startAgentDaemonRequested();
     void helpRequested();
 
 private:
@@ -52,6 +53,7 @@ private:
     QPushButton *m_agentBtn;
     QPushButton *m_probeBtn;
     QPushButton *m_deployBtn;
+    QPushButton *m_bgAgentBtn;
 
     QLabel *m_ledDot;
     QLabel *m_ledText;

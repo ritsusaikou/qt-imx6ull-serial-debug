@@ -63,6 +63,7 @@ private slots:
     void onDeviceCommand(const QString &cmd);
     void onQuickNetConnect();
     void onStartAgent();
+    void onStartAgentDaemon();
     void showProtocolHelp();
 
     void clearLog();

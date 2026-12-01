@@ -464,6 +464,10 @@ def stdio_loop():
                 break
             if not line:
                 break
+            if line.strip().upper() in ("EXIT", "QUIT"):
+                sys.stdout.write("BYE\n")
+                sys.stdout.flush()
+                break
             reply = handle_command(line)
             if reply is not None:
                 sys.stdout.write(reply + "\n")

@@ -100,12 +100,18 @@ void DevicePanel::buildUi()
     agentRow->addWidget(m_probeBtn);
     agentRow->addWidget(m_deployBtn);
     nb->addLayout(agentRow);
+
+    m_bgAgentBtn = new QPushButton("后台启动代理（串口留给 shell）");
+    m_bgAgentBtn->setObjectName("ghost");
+    m_bgAgentBtn->setToolTip("后台运行 board_agent.py，串口继续当 shell，控制走 TCP 8888");
+    nb->addWidget(m_bgAgentBtn);
     root->addWidget(netBox);
 
     connect(m_connectBtn, &QPushButton::clicked, this, &DevicePanel::connectRequested);
     connect(m_agentBtn, &QPushButton::clicked, this, &DevicePanel::startAgentRequested);
     connect(m_probeBtn, &QPushButton::clicked, this, &DevicePanel::probeIpRequested);
     connect(m_deployBtn, &QPushButton::clicked, this, &DevicePanel::deployAgentRequested);
+    connect(m_bgAgentBtn, &QPushButton::clicked, this, &DevicePanel::startAgentDaemonRequested);
 
     /* 状态卡片 */
     QGridLayout *grid = new QGridLayout;
@@ -217,6 +223,7 @@ void DevicePanel::setSerialChannel(bool serial)
     m_agentBtn->setVisible(serial);
     m_probeBtn->setVisible(serial);
     m_deployBtn->setVisible(serial);
+    m_bgAgentBtn->setVisible(serial);
     updateEnabled();
 }
 
@@ -227,6 +234,7 @@ void DevicePanel::updateEnabled()
     m_agentBtn->setEnabled(m_connected);
     m_probeBtn->setEnabled(m_connected);
     m_deployBtn->setEnabled(m_connected);
+    m_bgAgentBtn->setEnabled(m_connected);
 }
 
 void DevicePanel::setBoardAddress(const QString &ip, int port)
