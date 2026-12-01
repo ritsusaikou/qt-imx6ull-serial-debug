@@ -367,9 +367,19 @@ qint64 SshTransport::send(const QByteArray &data)
     text.replace("\r\n", "\n");
     const QStringList lines = text.split('\n');
     for (int i = 0; i < lines.size(); ++i) {
-        const QString cmd = lines.at(i).trimmed();
-        if (!cmd.isEmpty())
-            m_queue.append(cmd);
+        QString cmd = lines.at(i).trimmed();
+        if (cmd.isEmpty())
+            continue;
+        /* 非交互 shell 不加载别名，常见的 ll/la 直接展开 */
+        if (cmd == "ll")
+            cmd = "ls -l";
+        else if (cmd.startsWith("ll "))
+            cmd = "ls -l " + cmd.mid(3);
+        else if (cmd == "la")
+            cmd = "ls -la";
+        else if (cmd.startsWith("la "))
+            cmd = "ls -la " + cmd.mid(3);
+        m_queue.append(cmd);
     }
     if (!m_busy && !m_queue.isEmpty())
         runNext(m_queue.takeFirst());
@@ -392,7 +402,9 @@ void SshTransport::runNext(const QString &cmd)
                 emit dataReceived(out);
             if (!err.isEmpty())
                 emit dataReceived(err);
-            if (code != 0)
+            if (code == 127)
+                emit infoText("退出码 127：非交互 shell 不加载别名，ll/la 请改用 ls -l");
+            else if (code != 0)
                 emit infoText(QString("SSH 命令退出码 %1").arg(code));
             m_busy = false;
             if (!m_queue.isEmpty())

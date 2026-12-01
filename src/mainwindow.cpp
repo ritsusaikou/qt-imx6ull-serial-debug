@@ -581,37 +581,6 @@ QWidget *MainWindow::buildSendPanel()
     m_sendEdit->installEventFilter(this);
     v->addWidget(m_sendEdit);
 
-    QHBoxLayout *chips = new QHBoxLayout;
-    chips->setSpacing(6);
-    QLabel *quickLabel = new QLabel("快捷指令");
-    quickLabel->setObjectName("muted");
-    chips->addWidget(quickLabel);
-
-    struct Chip { const char *text; const char *payload; };
-    const Chip chipDefs[] = {
-        {"PING", "PING"},
-        {"STATUS", "STATUS"},
-        {"LED 亮", "LED ON"},
-        {"LED 灭", "LED OFF"},
-        {"蜂鸣", "BEEP 200"},
-        {"清空", "__CLEAR__"}
-    };
-    for (int i = 0; i < 6; ++i) {
-        QPushButton *b = new QPushButton(QString::fromUtf8(chipDefs[i].text));
-        b->setObjectName("chip");
-        b->setCursor(Qt::PointingHandCursor);
-        const QString payload = QString::fromUtf8(chipDefs[i].payload);
-        connect(b, &QPushButton::clicked, this, [this, payload]() {
-            if (payload == "__CLEAR__") {
-                m_sendEdit->clear();
-                return;
-            }
-            sendQuick(payload);
-        });
-        chips->addWidget(b);
-    }
-    chips->addStretch(1);
-    v->addLayout(chips);
 
     connect(m_repeatChk, &QCheckBox::toggled, this, &MainWindow::onRepeatToggle);
 
@@ -781,6 +750,14 @@ void MainWindow::onOpened()
     const QString desc = m_transport ? m_transport->describe() : QString();
     appendNotice(QString("连接已建立：%1").arg(desc), "#4ade80");
     m_statusLeft->setText(QString("已连接 · %1").arg(desc));
+
+    /* 连的是板端代理（默认 8888）时，说明它和 shell 的区别，并给出退出方式 */
+    if (m_mode == 1 && m_protoBox && m_protoBox->currentIndex() == 0
+        && m_netCfg.remotePort == 8888) {
+        m_statusLeft->setText(QString("已连接 · 板端代理 %1:%2")
+                              .arg(m_netCfg.remoteAddr).arg(m_netCfg.remotePort));
+        appendNotice("当前是板端代理：只认 LED/BEEP/STATUS 等指令；发 EXIT 可退出代理回到 Linux shell", "#38bdf8");
+    }
 
     /* 网络直连板端代理时，自动同步一次板载状态；SSH 是 shell，不能发设备指令 */
     if (m_mode == 1 && m_protoBox->currentIndex() != 3) {
