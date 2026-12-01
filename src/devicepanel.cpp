@@ -24,6 +24,7 @@ DevicePanel::DevicePanel(QWidget *parent)
     : QFrame(parent), m_connected(false)
 {
     setObjectName("card");
+    setProperty("boardCommands", true);
     setMinimumWidth(268);
     setMaximumWidth(340);
     buildUi();
@@ -189,6 +190,7 @@ void DevicePanel::buildUi()
         });
         btns->addWidget(b, i / 3, i % 3);
         b->setMinimumHeight(30);
+        m_cmdBtns.append(b);
     }
     root->addLayout(btns);
 
@@ -235,12 +237,23 @@ void DevicePanel::setSerialChannel(bool serial)
 
 void DevicePanel::updateEnabled()
 {
+    const bool boardOk = m_connected && property("boardCommands").toBool();
+    for (int i = 0; i < m_cmdBtns.size(); ++i)
+        m_cmdBtns.at(i)->setEnabled(boardOk);
     m_connectBtn->setText(m_connected ? "已连接" : "连接");
     m_connectBtn->setEnabled(!m_connected);
     m_agentBtn->setEnabled(m_connected);
     m_probeBtn->setEnabled(m_connected);
     m_deployBtn->setEnabled(m_connected);
     m_bgAgentBtn->setEnabled(m_connected);
+}
+
+void DevicePanel::setBoardCommandsEnabled(bool on, const QString &reason)
+{
+    for (int i = 0; i < m_cmdBtns.size(); ++i) {
+        m_cmdBtns.at(i)->setEnabled(on && m_connected);
+        m_cmdBtns.at(i)->setToolTip(on ? QString() : reason);
+    }
 }
 
 void DevicePanel::setBoardAddress(const QString &ip, int port)

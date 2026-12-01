@@ -50,7 +50,9 @@
 
 ### 网络调试
 - **SSH 命令**：调用本机 ssh 客户端，把发送框里每行当作远程命令执行（需免密登录），适合直接跑 shell 命令
-  - SSH 模式下点「LED 亮/灭/翻转、查询状态、蜂鸣」会自动翻译成等价的 shell 命令，不会再把 `LED ON` 当命令发给 shell
+  - SSH / Linux shell 下点「LED 亮/灭/翻转、查询状态、蜂鸣」会自动翻译成正点原子文档里的标准命令：
+    先 `echo none > /sys/class/leds/sys-led/trigger` 切走 heartbeat，再写 brightness；蜂鸣器直接写 brightness
+  - 识别到 U-Boot 时外设按钮置灰：U-Boot 没有 LED/蜂鸣器服务
 - TCP 客户端 / TCP 服务端 / UDP 三种模式
 - 本地地址、本地端口、目标地址、目标端口可配置
 - TCP 服务端支持多客户端接入，发送时广播

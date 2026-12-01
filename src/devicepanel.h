@@ -21,6 +21,7 @@ public:
 
     void setChannel(bool connected, const QString &text);
     void setSerialChannel(bool serial);
+    void setBoardCommandsEnabled(bool on, const QString &reason = QString());
     void setBoardAddress(const QString &ip, int port);
     QString boardAddress() const;
     int boardPort() const;
@@ -56,6 +57,7 @@ private:
     QPushButton *m_deployBtn;
     QPushButton *m_bgAgentBtn;
     QPushButton *m_sshBtn;
+    QList<QPushButton *> m_cmdBtns;
 
     QLabel *m_ledDot;
     QLabel *m_ledText;

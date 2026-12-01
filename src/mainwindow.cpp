@@ -869,6 +869,11 @@ void MainWindow::setBoardStage(BoardStage s)
         m_stageLabel->setText(text);
         m_stageLabel->setStyleSheet(QString("color:%1;").arg(color));
     }
+    if (m_device) {
+        m_device->setProperty("boardCommands", s != StageUboot);
+        m_device->setBoardCommandsEnabled(s != StageUboot,
+            "U-Boot 下没有 LED/蜂鸣器服务，启动 Linux 后再用");
+    }
 
     /* 阶段只作为顶栏提示，不干预串口收发；Linux 起来时给一次切网络的建议 */
     if (s == StageLinux && prev != StageLinux)
@@ -1224,24 +1229,26 @@ void MainWindow::sendQuick(const QString &text)
     appendLog(tagPrefix("TX"), QColor("#4ade80"), " " + text);
 }
 
-/* SSH 是 shell，设备指令要翻译成等价的 shell 命令 */
-static QString sshEquivalent(const QString &cmd)
+/* Linux shell 下的设备指令：按正点原子文档，LED 先切 none 触发再写 brightness；
+   蜂鸣器为有源，直接写 brightness。 */
+static QString shellEquivalent(const QString &cmd)
 {
+    const QString led = "/sys/class/leds/sys-led";
     if (cmd == "LED ON")
-        return "echo 1 > /sys/class/leds/sys-led/brightness && echo OK";
+        return QString("echo none > %1/trigger; echo 1 > %1/brightness; echo OK").arg(led);
     if (cmd == "LED OFF")
-        return "echo 0 > /sys/class/leds/sys-led/brightness && echo OK";
+        return QString("echo none > %1/trigger; echo 0 > %1/brightness; echo OK").arg(led);
     if (cmd == "LED TOGGLE")
-        return "f=/sys/class/leds/sys-led/brightness; v=$(cat $f); echo $((1-v)) > $f; echo OK";
+        return QString("echo none > %1/trigger; v=$(cat %1/brightness); echo $((1-v)) > %1/brightness; echo OK").arg(led);
     if (cmd == "STATUS")
-        return "echo STATUS LED=$(cat /sys/class/leds/sys-led/brightness) "
-               "BEEP=$(cat /sys/class/leds/beep/brightness)";
+        return QString("echo STATUS LED=$(cat %1/brightness) BEEP=$(cat /sys/class/leds/beep/brightness)").arg(led);
     if (cmd == "BEEP ON")
-        return "test -x /root/beepd && /root/beepd 2700 0 &";
+        return "echo 1 > /sys/class/leds/beep/brightness; echo OK";
     if (cmd == "BEEP OFF")
-        return "pkill -x beepd; echo 0 > /sys/class/leds/beep/brightness; echo OK";
+        return "echo 0 > /sys/class/leds/beep/brightness; echo OK";
     if (cmd.startsWith("BEEP "))
-        return QString("/root/beepd 2700 %1").arg(cmd.mid(5).trimmed());
+        return QString("echo 1 > /sys/class/leds/beep/brightness; sleep 0.2 2>/dev/null || sleep 1; "
+                       "echo 0 > /sys/class/leds/beep/brightness; echo OK");
     return QString();
 }
 
@@ -1261,10 +1268,16 @@ void MainWindow::onDeviceCommand(const QString &cmd)
     lastCmd = cmd;
     lastMs = now;
 
+    if (m_mode == 0 && m_stage == StageUboot) {
+        appendNotice("U-Boot 没有 LED/蜂鸣器服务：这些按钮只在 Linux 下有效；"
+                     "U-Boot 里可先用 help / printenv / mmc list 等命令", "#fbbf24");
+        return;
+    }
+
     const bool sshMode = (m_mode == 1 && m_protoBox && m_protoBox->currentIndex() == 3);
     QString wire = cmd;
     if (sshMode) {
-        wire = sshEquivalent(cmd);
+        wire = shellEquivalent(cmd);
         if (wire.isEmpty()) {
             appendNotice("SSH 模式下这条指令没有等价命令；请直接用 shell，或切到板端代理", "#fbbf24");
             return;
