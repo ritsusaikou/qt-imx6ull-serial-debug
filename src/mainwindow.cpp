@@ -31,6 +31,7 @@
 #include <QGuiApplication>
 #include <QRegularExpression>
 #include <QFile>
+#include <QDir>
 #include <QSerialPortInfo>
 #include <QTextStream>
 #include <QFile>
@@ -1223,18 +1224,59 @@ void MainWindow::sendQuick(const QString &text)
     appendLog(tagPrefix("TX"), QColor("#4ade80"), " " + text);
 }
 
+/* SSH 是 shell，设备指令要翻译成等价的 shell 命令 */
+static QString sshEquivalent(const QString &cmd)
+{
+    if (cmd == "LED ON")
+        return "echo 1 > /sys/class/leds/sys-led/brightness && echo OK";
+    if (cmd == "LED OFF")
+        return "echo 0 > /sys/class/leds/sys-led/brightness && echo OK";
+    if (cmd == "LED TOGGLE")
+        return "f=/sys/class/leds/sys-led/brightness; v=$(cat $f); echo $((1-v)) > $f; echo OK";
+    if (cmd == "STATUS")
+        return "echo LED=$(cat /sys/class/leds/sys-led/brightness) "
+               "BEEP=$(cat /sys/class/leds/beep/brightness)";
+    if (cmd == "BEEP ON")
+        return "test -x /root/beepd && /root/beepd 2700 0 &";
+    if (cmd == "BEEP OFF")
+        return "pkill -x beepd; echo 0 > /sys/class/leds/beep/brightness; echo OK";
+    if (cmd.startsWith("BEEP "))
+        return QString("/root/beepd 2700 %1").arg(cmd.mid(5).trimmed());
+    return QString();
+}
+
 void MainWindow::onDeviceCommand(const QString &cmd)
 {
     if (!m_transport || !m_transport->isOpen()) {
         appendNotice("开发板指令发送失败：未连接。", "#f87171");
         return;
     }
-    QByteArray payload = cmd.toUtf8() + "\r\n";
+
+    /* 去重：同一指令 150 ms 内只发一次，避免双击让 LED TOGGLE 连发 */
+    static QString lastCmd;
+    static qint64 lastMs = 0;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (cmd == lastCmd && now - lastMs < 150)
+        return;
+    lastCmd = cmd;
+    lastMs = now;
+
+    const bool sshMode = (m_mode == 1 && m_protoBox && m_protoBox->currentIndex() == 3);
+    QString wire = cmd;
+    if (sshMode) {
+        wire = sshEquivalent(cmd);
+        if (wire.isEmpty()) {
+            appendNotice("SSH 模式下这条指令没有等价命令；请直接用 shell，或切到板端代理", "#fbbf24");
+            return;
+        }
+    }
+
+    QByteArray payload = wire.toUtf8() + "\r\n";
     m_transport->send(payload);
     m_txBytes += payload.size();
     ++m_txFrames;
     updateCounters();
-    appendLog(tagPrefix("TX·设备"), QColor("#22d3ee"), " " + cmd);
+    appendLog(tagPrefix(sshMode ? "TX·SSH" : "TX·设备"), QColor("#22d3ee"), " " + wire);
 }
 
 void MainWindow::onQuickSshConnect()
