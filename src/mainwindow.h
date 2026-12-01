@@ -175,6 +175,7 @@ private:
     QByteArray m_deployData;
     QTimer *m_deployTimer;
     int m_agentBytes;
+    bool m_agentAlive;
 };
 
 #endif // MAINWINDOW_H

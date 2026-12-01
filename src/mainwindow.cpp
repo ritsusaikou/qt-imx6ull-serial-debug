@@ -76,7 +76,8 @@ MainWindow::MainWindow(QWidget *parent)
       m_stage(StageUnknown),
       m_expectIp(false),
       m_deploying(false),
-      m_agentBytes(0)
+      m_agentBytes(0),
+      m_agentAlive(false)
 {
     setWindowTitle("串口 / 网络调试终端  ·  i.MX6ULL");
     setWindowIcon(Theme::appIcon());
@@ -1031,6 +1032,18 @@ void MainWindow::onData(const QByteArray &data)
     if (m_mode == 0)
         detectStage(incoming);
 
+    if (m_mode == 0 && m_stage == StageLinux) {
+        /* 同一包里谁最后出现：提示符 → shell；OK/STATUS/PONG → 代理 */
+        const int pPrompt = qMax(incoming.lastIndexOf("root@"), incoming.lastIndexOf("~#"));
+        const int pAgent = qMax(qMax(incoming.lastIndexOf("PONG"), incoming.lastIndexOf("OK LED=")),
+                                qMax(incoming.lastIndexOf("STATUS LED="),
+                                     incoming.lastIndexOf("ERR UNKNOWN_CMD")));
+        if (pPrompt >= 0 && pPrompt > pAgent)
+            m_agentAlive = false;
+        else if (pAgent >= 0)
+            m_agentAlive = true;
+    }
+
     /* 等 ip addr 的结果，抓第一个 IPv4 地址 */
     if (m_expectIp) {
         QRegularExpression re("inet (?:addr:)?([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+)");
@@ -1275,8 +1288,10 @@ void MainWindow::onDeviceCommand(const QString &cmd)
     }
 
     const bool sshMode = (m_mode == 1 && m_protoBox && m_protoBox->currentIndex() == 3);
+    const bool serialShell = (m_mode == 0 && m_stage != StageUboot && !m_agentAlive);
+    const bool shellMode = sshMode || serialShell;
     QString wire = cmd;
-    if (sshMode) {
+    if (shellMode) {
         wire = shellEquivalent(cmd);
         if (wire.isEmpty()) {
             appendNotice("SSH 模式下这条指令没有等价命令；请直接用 shell，或切到板端代理", "#fbbf24");
@@ -1289,7 +1304,8 @@ void MainWindow::onDeviceCommand(const QString &cmd)
     m_txBytes += payload.size();
     ++m_txFrames;
     updateCounters();
-    appendLog(tagPrefix(sshMode ? "TX·SSH" : "TX·设备"), QColor("#22d3ee"), " " + wire);
+    appendLog(tagPrefix(sshMode ? "TX·SSH" : (serialShell ? "TX·SHELL" : "TX·设备")),
+              QColor("#22d3ee"), " " + wire);
 }
 
 void MainWindow::onQuickSshConnect()
