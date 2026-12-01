@@ -370,6 +370,29 @@ qint64 SshTransport::send(const QByteArray &data)
         QString cmd = lines.at(i).trimmed();
         if (cmd.isEmpty())
             continue;
+
+        /* cd 单独处理：非交互 ssh 每条命令一个新会话，靠前缀模拟“保持目录” */
+        if (cmd == "cd" || cmd.startsWith("cd ") || cmd.startsWith("cd\t")) {
+            QString dir = cmd.mid(2).trimmed();
+            dir.remove(QChar('\''));                  /* 简单去引号 */
+            dir.remove(QChar('"'));
+            if (dir.isEmpty() || dir == "~")
+                m_cwd = "/root";
+            else if (dir == "-")
+                ;                                       /* 忽略，保持原目录 */
+            else if (dir.startsWith("/"))
+                m_cwd = dir;
+            else if (dir == ".")
+                ;
+            else if (dir == "..") {
+                const int p = m_cwd.lastIndexOf('/');
+                m_cwd = (p > 0) ? m_cwd.left(p) : "/";
+            } else
+                m_cwd = (m_cwd.isEmpty() ? "/root" : m_cwd) + (m_cwd.endsWith('/') ? "" : "/") + dir;
+
+            emit infoText(QString("工作目录 → %1（后续命令自动 cd 过去）").arg(m_cwd));
+            continue;
+        }
         /* 非交互 shell 不加载别名，常见的 ll/la 直接展开 */
         if (cmd == "ll")
             cmd = "ls -l";
@@ -412,6 +435,10 @@ void SshTransport::runNext(const QString &cmd)
         });
     }
 
+    QString wire = cmd;
+    if (!m_cwd.isEmpty())
+        wire = QString("cd %1 && %2").arg(m_cwd, cmd);
+
     QStringList args;
     args << "-o" << "BatchMode=yes"
          << "-o" << "StrictHostKeyChecking=accept-new"
@@ -421,9 +448,9 @@ void SshTransport::runNext(const QString &cmd)
          << "-o" << "ConnectTimeout=6"
          << "-p" << QString::number(m_cfg.remotePort)
          << (m_user.isEmpty() ? m_cfg.remoteAddr : m_user + "@" + m_cfg.remoteAddr)
-         << cmd;
+         << wire;
 
     m_busy = true;
-    emit infoText(QString("SSH $ %1").arg(cmd));
+    emit infoText(QString("SSH $ %1").arg(wire));
     m_proc->start(m_ssh, args);
 }

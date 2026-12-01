@@ -1199,10 +1199,14 @@ void MainWindow::sendData()
     updateCounters();
     pushHistory(text);
 
-    const QString body = m_hexViewChk->isChecked()
-            ? LogView::toHexText(payload)
-            : QString::fromLocal8Bit(payload).replace("\r\n", "\\r\\n");
-    appendLog(tagPrefix("TX"), QColor("#4ade80"), " " + body);
+    /* SSH 模式下 transport 已经打印 “SSH $ 命令”，这里不再重复 TX */
+    const bool sshMode = (m_mode == 1 && m_protoBox && m_protoBox->currentIndex() == 3);
+    if (!sshMode) {
+        const QString body = m_hexViewChk->isChecked()
+                ? LogView::toHexText(payload)
+                : QString::fromLocal8Bit(payload).replace("\r\n", "\\r\\n");
+        appendLog(tagPrefix("TX"), QColor("#4ade80"), " " + body);
+    }
 }
 
 void MainWindow::sendQuick(const QString &text)

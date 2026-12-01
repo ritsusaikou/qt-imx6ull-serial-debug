@@ -140,6 +140,7 @@ private:
     QStringList m_queue;
     bool m_ready;
     bool m_busy;
+    QString m_cwd;          /* 记住 cd 的目录，后续命令自动加前缀 */
 };
 
 class UdpTransport : public Transport
