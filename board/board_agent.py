@@ -405,7 +405,15 @@ def client_thread(conn, addr):
             buf += data
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
-                process_line(line.decode("utf-8", "ignore").strip("\r"))
+                text = line.decode("utf-8", "ignore").strip("\r")
+                if text.strip().upper() in ("EXIT", "QUIT"):
+                    try:
+                        conn.sendall(b"BYE\n")
+                    except Exception:
+                        pass
+                    log("exit requested by %s" % addr[0])
+                    os._exit(0)
+                process_line(text)
     except Exception:
         pass
     finally:

@@ -756,7 +756,7 @@ void MainWindow::onOpened()
         && m_netCfg.remotePort == 8888) {
         m_statusLeft->setText(QString("已连接 · 板端代理 %1:%2")
                               .arg(m_netCfg.remoteAddr).arg(m_netCfg.remotePort));
-        appendNotice("当前是板端代理：只认 LED/BEEP/STATUS 等指令；发 EXIT 可退出代理回到 Linux shell", "#38bdf8");
+        appendNotice("当前是板端代理：只认 LED/BEEP/STATUS 等指令；发 EXIT 会退出代理（串口回到 shell，本连接断开）", "#38bdf8");
     }
 
     /* 网络直连板端代理时，自动同步一次板载状态；SSH 是 shell，不能发设备指令 */
