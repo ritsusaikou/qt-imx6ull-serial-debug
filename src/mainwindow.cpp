@@ -1234,7 +1234,7 @@ static QString sshEquivalent(const QString &cmd)
     if (cmd == "LED TOGGLE")
         return "f=/sys/class/leds/sys-led/brightness; v=$(cat $f); echo $((1-v)) > $f; echo OK";
     if (cmd == "STATUS")
-        return "echo LED=$(cat /sys/class/leds/sys-led/brightness) "
+        return "echo STATUS LED=$(cat /sys/class/leds/sys-led/brightness) "
                "BEEP=$(cat /sys/class/leds/beep/brightness)";
     if (cmd == "BEEP ON")
         return "test -x /root/beepd && /root/beepd 2700 0 &";
