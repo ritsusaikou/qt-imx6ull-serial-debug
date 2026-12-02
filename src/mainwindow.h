@@ -126,6 +126,7 @@ private:
     QCheckBox *m_hexViewChk;
     QCheckBox *m_ansiChk;
     QCheckBox *m_sshTermChk;
+    QLabel *m_protoHint;
     QCheckBox *m_timeChk;
     QCheckBox *m_wrapChk;
     QCheckBox *m_autoScrollChk;

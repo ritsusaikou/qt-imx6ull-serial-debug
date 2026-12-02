@@ -351,7 +351,8 @@ QWidget *MainWindow::buildLeftPanel()
     ng->setColumnStretch(1, 1);
 
     m_protoBox = new QComboBox;
-    m_protoBox->addItems(QStringList() << "TCP 客户端" << "TCP 服务端" << "UDP" << "SSH 命令");
+    m_protoBox->addItems(QStringList() << "TCP 连设备" << "TCP 等连入"
+                                       << "UDP 无连接" << "SSH 命令");
     m_localAddrEdit = new QLineEdit("0.0.0.0");
     m_localPortSpin = new QSpinBox;
     m_localPortSpin->setRange(1, 65535);
@@ -379,6 +380,13 @@ QWidget *MainWindow::buildLeftPanel()
     m_sshTermChk->setToolTip("勾选：像终端一样一直敲命令，回车发送\n取消：每条命令独立输出，只显示结果");
     ng->addWidget(m_sshTermChk, 5, 0, 1, 2);
 
+    m_protoHint = new QLabel;
+    m_protoHint->setObjectName("hint");
+    m_protoHint->setWordWrap(true);
+    ng->addWidget(m_protoHint, 6, 0, 1, 2);
+
+    m_protoHint->setText("主动连板子：填 192.168.137.91:8888，板端代理需在运行");
+
     m_connStack->addWidget(serialPage);
     m_connStack->addWidget(netPage);
     cl->addWidget(m_connStack);
@@ -391,6 +399,16 @@ QWidget *MainWindow::buildLeftPanel()
         else if (idx != 3 && m_remotePortSpin->value() == 22)
             m_remotePortSpin->setValue(8888);
         applyNetUi();
+        if (m_protoHint) {
+            static const char *tips[4] = {
+                "主动连板子：填 192.168.137.91:8888，板端代理需在运行",
+                "本机监听端口，等设备连进来；适合设备主动上报",
+                "无连接：一个数据报一条指令，代理同样在 8888/UDP 监听",
+                "走 22 端口，需免密；终端模式回车即发"
+            };
+            if (idx >= 0 && idx < 4)
+                m_protoHint->setText(QString::fromUtf8(tips[idx]));
+        }
         if (m_openHint)
             m_openHint->setText(idx == 3
                 ? "SSH 走本机 ssh 客户端，目标地址可写 root@IP，需免密登录"
@@ -673,8 +691,10 @@ void MainWindow::applyNetUi()
     m_remoteAddrEdit->setEnabled(editable && proto != 1);
     m_remotePortSpin->setEnabled(editable && proto != 1);
     m_remoteAddrEdit->setPlaceholderText(proto == 3 ? "root@192.168.137.91" : "开发板 IP");
-    if (m_sshTermChk)
+    if (m_sshTermChk) {
         m_sshTermChk->setEnabled(editable && proto == 3);
+        m_sshTermChk->setVisible(proto == 3);
+    }
 }
 
 /* ---------------------------- 连接管理 ---------------------------- */
@@ -1377,6 +1397,13 @@ void MainWindow::onTransportError(const QString &msg)
 {
     appendNotice(msg, "#f87171");
     m_statusLeft->setText("通信错误：" + msg);
+
+    const bool refused = msg.contains("refused", Qt::CaseInsensitive)
+            || msg.contains("拒绝") || msg.contains("Connection reset");
+    if (refused && m_mode == 1 && m_protoBox && m_protoBox->currentIndex() == 0
+        && m_netCfg.remotePort == 8888) {
+        appendNotice("板端代理没有在跑：可在右侧点“后台启动代理”，或先串口部署代理后再连 8888", "#fbbf24");
+    }
 }
 
 void MainWindow::onTransportInfo(const QString &msg)

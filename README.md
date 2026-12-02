@@ -1,13 +1,13 @@
 # 串口 / 网络调试终端（i.MX6ULL 嵌入式课设）
 
 一套 Qt 编写的调试工具，把**串口调试**、**网络调试**和**开发板外设控制**集成在同一个界面里，
-同一份源码可分别编译为 **Windows PC 版**和 **i.MX6ULL ARM 版**。
+同一份源码可分别编译为 **Windows x64 版**和 **Linux/ARMv7（armhf）版**（运行在 i.MX6ULL 开发板上）。
 
 ![串口调试](docs/screens/ui_serial.png)
 
-| PC 网络调试 + 开发板控制 | 开发板 ARM 版运行效果 |
+| PC 网络调试 + 开发板控制 | Linux/ARMv7 版运行效果 |
 | --- | --- |
-| ![网络调试](docs/screens/ui_control.png) | ![ARM 版](docs/screens/arm_board.png) |
+| ![网络调试](docs/screens/ui_control.png) | ![Linux/ARMv7 版](docs/screens/arm_board.png) |
 
 ---
 
@@ -17,7 +17,7 @@
 | --- | --- | --- | --- |
 | **上位机 SerialNetTool** | PC（Windows x64；Win11 ARM64 可直接跑 x64 包） | 必须 | 你操作的界面：发指令、看日志 |
 | **板端代理 board_agent.py** | i.MX6ULL | 要控制硬件就必须 | 收指令 → 写 sysfs / 读按键触摸 → 回状态 |
-| **ARM 版 SerialNetTool** | i.MX6ULL 的屏幕 | 可选 | 让板子自己也能当调试终端（课设要求“提供 ARM 版”） |
+| **Linux/ARMv7 版 SerialNetTool** | i.MX6ULL 的屏幕 | 可选 | 让板子自己也能当调试终端（课设要求“提供 ARM 版”） |
 
 **为什么板子上要放东西？**
 串口和网线只是“传话”，PC 没法直接操作板子的 GPIO。必须有进程在板子上把
@@ -59,6 +59,8 @@
 - TCP 客户端 / TCP 服务端 / UDP 三种模式
 - 本地地址、本地端口、目标地址、目标端口可配置
 - TCP 服务端支持多客户端接入，发送时广播
+- UDP 一个数据报一条指令，板端代理同样监听 8888/UDP 并回包
+- 板端代理由 `/etc/init.d/snt-agent` 开机自启，重启后 TCP/UDP 8888 常驻
 - 与串口共用同一套日志、发送与统计；外设控制统一放在右侧面板
 
 ### 开发板控制（LED / 蜂鸣器 / 按键 / 触摸）
@@ -142,7 +144,7 @@ SerialNetTool.exe --tcp 192.168.137.91:8888 --panel
 
 ---
 
-## 5. ARM 版（i.MX6ULL，可选）
+## 5. Linux/ARMv7 版（i.MX6ULL，可选）
 
 板子出厂镜像自带 Qt 5.12.9 运行库和 `moc/uic/rcc`，但没有编译器。项目在板端本地编译，
 生成的二进制与板载 glibc 2.23 完全匹配。

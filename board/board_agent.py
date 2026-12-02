@@ -43,6 +43,8 @@ ABS_MT_POSITION_Y = 0x36
 state_lock = threading.Lock()
 state = {"led": 0, "beep": 0, "key": 0, "touch": "0,0", "touch_down": False}
 clients = []
+udp_clients = set()
+udp_lock = threading.Lock()
 clients_lock = threading.Lock()
 blink_stop = threading.Event()
 blink_thread = None
@@ -202,6 +204,12 @@ def log(text):
 
 def broadcast(text):
     data = (text + "\n").encode("utf-8")
+    with udp_lock:
+        for addr in list(udp_clients):
+            try:
+                _udp_sock.sendto(data, addr)
+            except Exception:
+                udp_clients.discard(addr)
     with clients_lock:
         for conn in list(clients):
             try:
@@ -489,10 +497,54 @@ def stdio_loop():
 
 
 # ------------------------------------------------------------------ main
+
+_udp_sock = None
+
+
+def udp_server(port):
+    """无连接通道：一个数据报就是一条（或几条）指令，回复发给来源地址"""
+    global _udp_sock
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind(("0.0.0.0", port))
+    except Exception as exc:
+        log("udp bind failed: %s" % exc)
+        return
+    _udp_sock = sock
+    log("udp listen %d" % port)
+    while True:
+        try:
+            data, addr = sock.recvfrom(2048)
+        except Exception:
+            continue
+        with udp_lock:
+            udp_clients.add(addr)
+        for line in data.decode("utf-8", "ignore").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if line.upper() in ("EXIT", "QUIT"):
+                try:
+                    sock.sendto(b"BYE\n", addr)
+                except Exception:
+                    pass
+                with udp_lock:
+                    udp_clients.discard(addr)
+                continue
+            reply = handle_command(line)
+            if reply:
+                try:
+                    sock.sendto((reply + "\n").encode("utf-8"), addr)
+                except Exception:
+                    pass
+
+
 def main():
     global verbose
     parser = argparse.ArgumentParser(description="i.MX6ULL board agent")
     parser.add_argument("--tcp", type=int, default=0, help="TCP 监听端口，0 表示不启动")
+    parser.add_argument("--udp", type=int, default=0, help="UDP 监听端口，0 表示不启动")
     parser.add_argument("--stdio", action="store_true", help="从标准输入读取指令（串口控制台）")
     parser.add_argument("--daemon", action="store_true", help="后台运行")
     parser.add_argument("--quiet", action="store_true", help="减少日志输出")
@@ -523,8 +575,13 @@ def main():
         t = threading.Thread(target=tcp_server, args=(args.tcp,))
         t.daemon = True
         t.start()
-    elif not args.stdio:
-        parser.error("至少需要 --tcp <port> 或 --stdio")
+    elif not args.stdio and args.udp <= 0:
+        parser.error("至少需要 --tcp <port>、--udp <port> 或 --stdio")
+
+    if args.udp > 0:
+        u = threading.Thread(target=udp_server, args=(args.udp,))
+        u.daemon = True
+        u.start()
 
     keys = threading.Thread(target=input_loop, args=(KEY_DEV, False))
     keys.daemon = True
